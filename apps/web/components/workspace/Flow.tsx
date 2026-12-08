@@ -57,9 +57,10 @@ function PolicyEditor({ startPolicy, project, onSaved }: PolicyEditorProps) {
   const [wallets, setWallets] = useState(startPolicy.wallets.join("\n"));
   const [json, setJson] = useState("");
   const [mode, setMode] = useState<"visual" | "json">("visual");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"save" | "validate">();
   const [error, setError] = useState("");
   const [version, setVersion] = useState<number>();
+  const [valid, setValid] = useState(false);
   const cleanWallets = wallets.split(/[\s,]+/).filter(Boolean);
 
   function field<Key extends keyof Policy>(key: Key, value: Policy[Key]) {
@@ -89,25 +90,35 @@ function PolicyEditor({ startPolicy, project, onSaved }: PolicyEditorProps) {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
+    const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
+    const validate = submitter?.getAttribute("value") === "validate";
+    setBusy(validate ? "validate" : "save");
     setError("");
     setVersion(undefined);
+    setValid(false);
     try {
       const input = mode === "json" ? readPolicy(json) : { ...policy, wallets: cleanWallets };
-      const result = await apiRequest<{ version: PolicyVersion }>(projectPath(project.id) + "/policies", { method: "POST", body: { policy: input } });
-      setVersion(result.version.version);
-      onSaved();
+      const path = projectPath(project.id) + "/policies";
+      const request = { method: "POST" as const, body: { policy: input } };
+      if (validate) {
+        await apiRequest(path + "/validate", request);
+        setValid(true);
+      } else {
+        const result = await apiRequest<{ version: PolicyVersion }>(path, request);
+        setVersion(result.version.version);
+        onSaved();
+      }
     } catch (issue) {
       setError(errorMessage(issue));
     } finally {
-      setBusy(false);
+      setBusy(undefined);
     }
   }
 
   return (
     <form className="panel stack form-panel" onSubmit={save}>
       <div className="section-heading">
-        <div><h2>Policy builder</h2><p className="muted">Save a version to test in SponsorSim or activate for this project.</p></div>
+        <div><h2>Policy builder</h2><p className="muted">Validate your rules, then save a version to activate on Atlantic.</p></div>
         <div className="segmented" aria-label="Policy editor mode">
           <button type="button" aria-pressed={mode === "visual"} onClick={() => switchMode("visual")}>Visual</button>
           <button type="button" aria-pressed={mode === "json"} onClick={() => switchMode("json")}>JSON</button>
@@ -148,13 +159,17 @@ function PolicyEditor({ startPolicy, project, onSaved }: PolicyEditorProps) {
         </>
       )}
       {error ? <Notice tone="negative">{error}</Notice> : null}
+      {valid ? <Notice tone="positive">Policy validation passed.</Notice> : null}
       {version !== undefined ? <Notice tone="positive">Policy version {version} saved.</Notice> : null}
-      <div className="button-row"><button className="button button-primary" disabled={busy || project.archived}>{busy ? "Saving version…" : "Save policy version"}</button></div>
+      <div className="button-row">
+        <button className="button button-primary" disabled={Boolean(busy) || project.archived}>{busy === "save" ? "Saving version…" : "Save policy version"}</button>
+        <button className="button" value="validate" disabled={Boolean(busy)}>{busy === "validate" ? "Validating…" : "Validate policy"}</button>
+      </div>
     </form>
   );
 }
 
-export function Flow({ project, onSave }: { project: Project; role: string; onSave: (updated?: Project) => void }) {
+export function Flow({ project, onSave }: { project: Project; onSave: (updated?: Project) => void }) {
   const resource = useResource<{ policies: PolicyVersion[] }>(projectPath(project.id) + "/policies");
   const policies = resource.data?.policies ?? [];
   const [editing, setEditing] = useState<PolicyVersion>();

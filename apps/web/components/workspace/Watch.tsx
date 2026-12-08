@@ -3,7 +3,6 @@
 import { RefreshCw } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ProofReceipt } from "@/components/ProofReceipt";
 import { Badge, DefinitionList, EmptyState, JsonBlock, Loading, Notice, PageHeader, TxLink } from "@/components/ui";
 import { type Activity, type Project, type RequestRecord } from "@/lib/api";
 import { datetime, phrs, shortHex, titleCase } from "@/lib/format";
@@ -67,10 +66,10 @@ function Totals({ data }: { data: Activity }) {
     {categories.some(({ count }) => count > 0) ? <div className="activity-chart" aria-hidden="true">
       <ResponsiveContainer width="100%" height={185}>
         <BarChart data={categories} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
-          <XAxis dataKey="name" tick={{ fill: "#a6b7b4", fontSize: 12 }} axisLine={false} tickLine={false} />
-          <YAxis allowDecimals={false} width={30} tick={{ fill: "#a6b7b4", fontSize: 12 }} axisLine={false} tickLine={false} />
-          <Tooltip cursor={{ fill: "#203431" }} contentStyle={{ backgroundColor: "#101c1a", borderColor: "#334542" }} />
-          <Bar name="Requests" dataKey="count" fill="#9ae0cc" radius={[4, 4, 0, 0]} maxBarSize={66} />
+          <XAxis dataKey="name" tick={{ fill: "#536a95", fontSize: 12 }} axisLine={false} tickLine={false} />
+          <YAxis allowDecimals={false} width={30} tick={{ fill: "#536a95", fontSize: 12 }} axisLine={false} tickLine={false} />
+          <Tooltip cursor={{ fill: "#e8f0ff" }} contentStyle={{ backgroundColor: "#ffffff", borderColor: "#c9d9f7" }} />
+          <Bar name="Requests" dataKey="count" fill="#326be3" radius={[4, 4, 0, 0]} maxBarSize={66} />
         </BarChart>
       </ResponsiveContainer>
     </div> : null}
@@ -143,6 +142,5 @@ export function Watch({ project, projects }: { project: Project; projects: Proje
         </div> : null}
       </section>
     </> : null}
-    <ProofReceipt />
   </div>;
 }

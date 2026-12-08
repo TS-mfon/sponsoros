@@ -25,12 +25,11 @@ const txHash = ('0x' + 'b'.repeat(64)) as Hex;
 const block = { timestamp: 1_796_669_100n, baseFeePerGas: 1_000_000_000n, hash: blockHash, transactions: [txHash] };
 const issuerKey = generatePrivateKey();
 const operatorKey = generatePrivateKey();
-const demoKey = generatePrivateKey();
-const demoSender = privateKeyToAccount(demoKey).address.toLowerCase() as Hex;
+const senderKey = generatePrivateKey();
 const config = {
   ATLANTIC_RPC_URL: 'https://rpc.example.test/atlantic',
   SPONSOROS_PROVISIONING: JSON.stringify({
-    source: 'https://example.test/demo-fixture', settlementBasis: 'gasUsed', authorizationGas: '25000',
+    source: 'https://example.test/registry-fixture', settlementBasis: 'gasUsed', authorizationGas: '25000',
     activation: { address: sponsor, abi: 'function fixtureActive(address) view returns (bool)' },
     vault: {
       address: sponsor, abi: 'function fixtureVault(address) view returns (uint256,uint256,uint256)',
@@ -38,7 +37,6 @@ const config = {
     },
   }),
   SPONSOROS_SPONSOR_ADDRESS: sponsor, SPONSOROS_ISSUER_PRIVATE_KEY: issuerKey, SPONSOROS_OPERATOR_PRIVATE_KEY: operatorKey,
-  SPONSOROS_DEMO_PRIVATE_KEY: demoKey, SPONSOROS_DEMO_PROJECT_ID: 'demo', SPONSOROS_REFERENCE_APP: seedTransaction.to,
 };
 const quota = {
   globalPaused: false, projectPaused: false, day: 140n, week: 20n, walletDailyUsed: 1n, walletWeeklyUsed: 2n,
@@ -136,28 +134,19 @@ describe('Atlantic service adapter', () => {
     expect(mocks.writeContract).not.toHaveBeenCalled();
   });
 
-  it('publishes versioned policy, confirms pause, and limits the demo project', async () => {
+  it('publishes versioned policy and confirms a pause on-chain', async () => {
     const chain = atlanticFromEnvironment(config);
     await expect(chain.publish(project)).resolves.toEqual({ hash: txHash });
     expect(mocks.writeContract.mock.calls[0]![0].args[0]).toBe(projectKey(project.projectId));
     await expect(chain.setPaused({ projectId: project.projectId, paused: true })).resolves.toEqual({ hash: txHash });
     await expect(chain.quotas(project)).resolves.toMatchObject({ source: 'onchain', used: { projectDaily: '3' }, remaining: { globalDailyWei: '475' } });
-    await expect(chain.publish({ ...project, projectId: 'demo' })).rejects.toMatchObject({ code: 'DEMO_POLICY_SCOPE' });
-    const demo = { ...project, projectId: 'demo', policy: { ...seedPolicy, wallets: [demoSender] } };
-    liveQuota = { ...quota, projectLifetimeLimit: 0n };
-    await expect(chain.publish(demo)).resolves.toEqual({ hash: txHash });
-    expect(mocks.writeContract.mock.calls.slice(-2).map(([write]) => write.functionName)).toEqual(['setProjectLifetimeLimit', 'publishPolicy']);
-    const realDemoCall = chain.demoTransaction!;
-    expect(realDemoCall.sender).toBe(demoSender);
-    await expect(chain.demoSign!({ senderDigest: txHash })).resolves.toMatchObject({ r: expect.stringMatching(/^0x/i) });
-    await expect(chain.reserve({ ...demo, transaction: realDemoCall, requestId: 'new-demo' })).rejects.toMatchObject({ code: 'DEMO_BOUNDS_UNAVAILABLE' });
     mocks.waitForTransactionReceipt.mockResolvedValueOnce({ status: 'reverted' });
     await expect(chain.setPaused({ projectId: project.projectId, paused: false })).rejects.toMatchObject({ code: 'SPONSOR_WRITE_REVERTED' });
   });
 
   it('sends only the prepared typed hash and distinguishes uncertain transport from rejection', async () => {
     const chain = atlanticFromEnvironment(config);
-    const key = privateKeyToAccount(demoKey);
+    const key = privateKeyToAccount(senderKey);
     const prepared = await chain.reserve({ ...project, transaction: tx, requestId: 'broadcast-test' });
     const hex = await key.sign({ hash: prepared.senderDigest });
     const raw = encodeSignedTransaction(prepared.transaction, hex);

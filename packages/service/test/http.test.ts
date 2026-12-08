@@ -14,7 +14,7 @@ beforeAll(async () => { database = await startTestDatabase(); }, 40_000);
 afterAll(async () => { await database?.stop(); });
 
 function server(chain?: ChainAdapter) {
-  const app = createService({ pool: database.pool, origin, operatorPassword: password, chain });
+  const app = createService({ db: database.db, origin, operatorPassword: password, chain });
   return function send(path: string, method = 'GET', body?: unknown, headers?: Record<string, string>) {
     return app(new Request(origin + '/api/v1' + path, {
       method,
@@ -33,7 +33,7 @@ async function operator(send: ReturnType<typeof server>) {
   return { cookie: cookie(await send('/sessions', 'POST', { password })) };
 }
 
-async function createProject(send: ReturnType<typeof server>, asOperator: Record<string, string>) {
+async function createProject(send: ReturnType<typeof server>, asOperator: Record<string, string>, activate = true) {
   const created = await send('/projects', 'POST', { name: 'Project ' + randomUUID() }, asOperator);
   assert.equal(created.status, 201);
   const { project } = await created.json();
@@ -41,12 +41,13 @@ async function createProject(send: ReturnType<typeof server>, asOperator: Record
   const draft = await send(path + '/policies', 'POST', { policy: seedPolicy }, asOperator);
   assert.equal(draft.status, 201);
   const { version } = await draft.json();
-  assert.equal((await send(path + '/policies/' + version.version + '/activate', 'POST', undefined, asOperator)).status, 200);
+  if (activate) assert.equal((await send(path + '/policies/' + version.version + '/activate', 'POST', undefined, asOperator)).status, 200);
   return path;
 }
 
 test('HTTP workflow isolates project API keys, enforces active policy, and revokes credentials', async () => {
-  const send = server();
+  const { chain } = chainBehavior();
+  const send = server(chain);
   assert.deepEqual(await send('/health').then((response) => response.json()), { status: 'ok' });
   assert.equal((await send('/projects')).status, 401);
   assert.equal((await send('/sessions', 'POST', { password: 'wrong' })).status, 401);
@@ -64,7 +65,7 @@ test('HTTP workflow isolates project API keys, enforces active policy, and revok
   }, { authorization });
   assert.equal((await disallowed.json()).code, 'UNSUPPORTED_FUNCTION');
   const eligible = await send(project + '/eligibility', 'POST', { transaction: seedTransaction }, { authorization });
-  assert.equal((await eligible.json()).code, 'LIVE_UNAVAILABLE');
+  assert.equal((await eligible.json()).code, 'ELIGIBLE');
   const keys = await send(project + '/keys', 'GET', undefined, asOperator).then((response) => response.text());
   assert.equal(keys.includes(secret), false);
   assert.equal((await send(project + '/keys/' + key.id, 'DELETE', undefined, asOperator)).status, 204);
@@ -73,29 +74,17 @@ test('HTTP workflow isolates project API keys, enforces active policy, and revok
   assert.equal((await send('/projects', 'GET', undefined, asOperator)).status, 401);
 });
 
-test('guided demo keeps project and simulation records scoped to its session', async () => {
+test('draft settings persist without falsely activating a live policy', async () => {
   const send = server();
-  const opened = await send('/demo', 'POST');
-  const asDemo = { cookie: cookie(opened) };
-  const { project, demoLive } = await opened.json();
-  const projectPath = '/projects/' + project.id;
-  assert.equal(demoLive, false);
-  const openAgain = await send('/demo', 'POST', undefined, asDemo);
-  assert.equal((await openAgain.json()).project.id, project.id);
-  const otherDemo = { cookie: cookie(await send('/demo', 'POST')) };
-  assert.equal((await send(projectPath, 'GET', undefined, otherDemo)).status, 404);
-  assert.equal((await send(projectPath + '/keys', 'POST', { name: 'demo key' }, asDemo)).status, 403);
-  const simulation = await send(projectPath + '/simulations', 'POST', { scenarios: ['eligible', 'concurrent'] }, asDemo);
-  assert.equal(simulation.status, 201);
-  const report = (await simulation.json()).simulation;
-  assert.equal(report.kind, 'simulation');
-  assert.equal(report.results.length, 2);
-  const { simulations } = await send(projectPath + '/simulations', 'GET', undefined, asDemo).then((response) => response.json());
-  assert.equal(simulations[0].id, report.id);
-  assert.equal((await send('/demo/execute', 'POST', undefined, asDemo)).status, 503);
-  const { totals } = await send('/activity', 'GET', undefined, asDemo).then((response) => response.json());
-  assert.equal(totals.requests, 0);
-  assert.equal(totals.settledSpendWei, '0');
+  const asOperator = await operator(send);
+  const path = await createProject(send, asOperator, false);
+  const activation = await send(path + '/policies/1/activate', 'POST', undefined, asOperator);
+  assert.equal(activation.status, 503);
+  assert.equal((await activation.json()).error.code, 'LIVE_UNAVAILABLE');
+  assert.equal((await send(path, 'GET', undefined, asOperator).then((r) => r.json())).project.activeVersion, null);
+  assert.equal((await send(path + '/quotas', 'GET', undefined, asOperator).then((r) => r.json())).source, 'unavailable');
+  assert.equal((await send('/demo', 'POST', undefined, asOperator)).status, 404);
+  assert.equal((await send(path + '/simulations', 'GET', undefined, asOperator)).status, 404);
 });
 
 const payer = '0x0000000000000000000000000000000000000003';
@@ -108,7 +97,7 @@ function chainBehavior(txHash = hash) {
   const chain = {
     enabled: true,
     publish: vi.fn(async () => ({ hash: operatorTx })),
-    setPaused: vi.fn(async () => ({ hash: operatorTx })),
+    setPaused: vi.fn<ChainAdapter['setPaused']>(async () => ({ hash: operatorTx })),
     preflight: vi.fn(async () => ({ eligible: true, code: 'ELIGIBLE', message: 'Eligible.' })),
     quotas: vi.fn(async () => ({
       source: 'onchain' as const,
@@ -146,42 +135,17 @@ test('preparation recovers the same reservation after a transient failure', asyn
   assert.equal(chain.reserve.mock.calls[0][0].requestId, chain.reserve.mock.calls[1][0].requestId);
 });
 
-test('live demo claims follow the original session project and appear under the funding project', async () => {
-  const { chain } = chainBehavior(('0x' + 'b'.repeat(64)) as Hex);
-  const setup = server(chain);
-  const asOperator = await operator(setup);
-  const chainProject = await createProject(setup, asOperator);
-  const demoProjectId = chainProject.split('/').at(-1)!;
-  const send = server({
-    ...chain,
-    demoProjectId,
-    demoTransaction: seedTransaction,
-    demoSign: async () => ({ r: signature.r as Hex, s: signature.s as Hex, yParity: 0 }),
-  });
-  const opened = await send('/demo', 'POST');
-  const asDemo = { cookie: cookie(opened) };
-  const { project } = await opened.json();
-  const demoPath = '/projects/' + project.id;
-  assert.equal((await send('/demo/execute', 'POST', undefined, asDemo)).status, 409);
-  assert.equal((await send(demoPath + '/policies/1/activate', 'POST', undefined, asDemo)).status, 200);
-  assert.equal((await send(demoPath + '/pause', 'POST', { paused: true }, asDemo)).status, 200);
-  assert.equal((await send('/demo/execute', 'POST', undefined, asDemo)).status, 409);
-  assert.equal(chain.reserve.mock.calls.length, 0);
-  assert.equal((await send(demoPath + '/pause', 'POST', { paused: false }, asDemo)).status, 200);
-  const started = await send('/demo/execute', 'POST', undefined, asDemo);
-  assert.equal(started.status, 202);
-  const requestId = (await started.json()).request.id;
-  assert.equal((await send(demoPath, 'PATCH', { name: 'My demo' }, asDemo)).status, 200);
-  const second = await send('/demo/execute', 'POST', undefined, asDemo);
-  assert.equal((await second.json()).request.id, requestId);
-  const reopened = await send('/demo', 'POST', undefined, asDemo);
-  assert.equal((await reopened.json()).project.id, project.id);
-  assert.equal(chain.reserve.mock.calls.length, 1);
-  const activity = await send('/activity?project=' + demoProjectId, 'GET', undefined, asOperator).then((response) => response.json());
-  assert.equal(activity.requests[0].id, requestId);
-  assert.equal(activity.byProject[0].projectId, demoProjectId);
-  assert.equal((await send(demoPath, 'PATCH', { archived: true }, asDemo)).status, 200);
-  assert.equal((await send('/demo/execute', 'POST', undefined, asDemo)).status, 409);
+test('policy versions, pause and archive reconcile with the chain', async () => {
+  const { chain } = chainBehavior();
+  const send = server(chain);
+  const asOperator = await operator(send);
+  const path = await createProject(send, asOperator);
+  const { policies } = await send(path + '/policies', 'GET', undefined, asOperator).then((r) => r.json());
+  assert.equal(policies[0].activationHash, operatorTx);
+  assert.equal((await send(path + '/pause', 'POST', { paused: true }, asOperator)).status, 200);
+  assert.equal((await send(path + '/pause', 'POST', { paused: false }, asOperator)).status, 200);
+  assert.equal((await send(path, 'PATCH', { archived: true }, asOperator)).status, 200);
+  assert.deepEqual(chain.setPaused.mock.calls.map(([input]) => input.paused), [true, false, true]);
 });
 
 test('request retries reserve once, recover ambiguous delivery, and aggregate only settlement-backed fees', async () => {
@@ -203,22 +167,23 @@ test('request retries reserve once, recover ambiguous delivery, and aggregate on
   chain.broadcast.mockRejectedValueOnce(new ServiceError(503, 'LIVE_RPC_UNAVAILABLE', 'Broadcast response unavailable.'));
   const request = path + '/' + prepared.id;
   assert.equal((await send(request + '/signature', 'POST', { signature }, asOperator)).status, 503);
-  const { rows: [stored] } = await database.pool.query('SELECT status,hash,raw FROM sponsorship_requests WHERE id=$1', [prepared.id]);
+  const stored = await database.db.collection('sponsorship_requests').findOne({ id: prepared.id });
+  assert(stored);
   assert.equal(stored.status, 'submission_pending');
   assert.equal(stored.hash, hash);
   assert.equal(stored.raw, '0x5300');
-  await database.pool.query('UPDATE sponsorship_requests SET checked_at=NULL WHERE id=$1', [prepared.id]);
+  await database.db.collection('sponsorship_requests').updateOne({ id: prepared.id }, { $set: { checked_at: null } });
   assert.equal((await send(request, 'GET', undefined, asOperator).then((response) => response.json())).request.status, 'submitted');
   assert.deepEqual(chain.broadcast.mock.calls, [[{ hash, raw: '0x5300' }], [{ hash, raw: '0x5300' }]]);
 
   setObservation({ status: 'confirmed', hash, receipt: { status: '0x1' }, feePayer: payer, feeWei: '123' });
-  await database.pool.query('UPDATE sponsorship_requests SET checked_at=NULL WHERE id=$1', [prepared.id]);
+  await database.db.collection('sponsorship_requests').updateOne({ id: prepared.id }, { $set: { checked_at: null } });
   const confirmed = await send(request, 'GET', undefined, asOperator).then((response) => response.json());
   assert.equal(confirmed.request.status, 'confirmed');
   assert.equal(confirmed.request.feeWei, null);
 
   setObservation({ status: 'confirmed', hash, receipt: { status: '0x1' }, feePayer: payer, feeWei: '123', settlement: { chargedWei: '123' } });
-  await database.pool.query('UPDATE sponsorship_requests SET checked_at=NULL WHERE id=$1', [prepared.id]);
+  await database.db.collection('sponsorship_requests').updateOne({ id: prepared.id }, { $set: { checked_at: null } });
   const { totals } = await send('/activity?project=' + project.split('/').at(-1), 'GET', undefined, asOperator).then((response) => response.json());
   assert.equal(totals.successful, 1);
   assert.equal(totals.settledSpendWei, '123');

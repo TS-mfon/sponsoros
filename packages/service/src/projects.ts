@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
 import { z } from 'zod';
-import { type Actor, operatorOwner } from './auth.js';
+import { type Actor } from './auth.js';
 import { ServiceError, type ChainAdapter, type ProjectPolicy } from './chain.js';
-import { audit, inTransaction, type Database } from './database.js';
+import { audit, withLock, type Database } from './database.js';
 import { type Policy } from './policy.js';
 
 export const projectSchema = z.object({
@@ -51,8 +50,8 @@ export function projectMissing() {
   return new ServiceError(404, 'PROJECT_NOT_FOUND', 'The project does not exist or belongs to a different account.');
 }
 
-export async function findProject(db: Database, projectId: string, lock = false): Promise<ProjectRow> {
-  const { rows: [row] } = await db.query<ProjectRow>(`SELECT * FROM projects WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [projectId]);
+export async function findProject(db: Database, projectId: string): Promise<ProjectRow> {
+  const row = await db.collection<ProjectRow>('projects').findOne({ id: projectId });
   if (!row) throw projectMissing();
   return row;
 }
@@ -64,38 +63,41 @@ export async function requireProject(db: Database, id: string, actor: Actor) {
   return project;
 }
 
-export async function insertProject(db: Database, actor: 'operator' | 'demo', ownerKey: string, input: ProjectInput) {
-  const { rows: [row] } = await db.query<ProjectRow>(
-    'INSERT INTO projects(id,owner_key,name,description,dapp_url) VALUES ($1,$2,$3,$4,$5) RETURNING *',
-    [randomUUID(), ownerKey, input.name, input.description ?? '', input.dappUrl ?? null],
-  );
+export async function insertProject(db: Database, actor: 'operator', ownerKey: string, input: ProjectInput) {
+  const row: ProjectRow = {
+    id: randomUUID(), owner_key: ownerKey, name: input.name, description: input.description ?? '',
+    dapp_url: input.dappUrl ?? null, archived: false, paused: false, active_version: null, created_at: new Date(),
+  };
+  await db.collection<ProjectRow>('projects').insertOne({ ...row });
   await audit(db, actor, 'project.created', row.id);
   return row;
 }
 
 export async function listProjects(db: Database, actor: Actor) {
-  const { rows } = actor.role === 'api'
-    ? await db.query<ProjectRow>('SELECT * FROM projects WHERE id=$1', [actor.projectId])
-    : await db.query<ProjectRow>('SELECT * FROM projects WHERE owner_key=$1 ORDER BY created_at DESC,id LIMIT 100', [actor.ownerKey]);
+  const filter = actor.role === 'api' ? { id: actor.projectId } : { owner_key: actor.ownerKey };
+  const rows = await db.collection<ProjectRow>('projects').find(filter).sort({ created_at: -1, id: 1 }).limit(100).toArray();
   return rows.map(projectView);
 }
 
 export async function findPolicy(db: Database, id: string, version: number) {
-  const { rows: [row] } = await db.query<PolicyRow>('SELECT * FROM policies WHERE project_id=$1 AND version=$2', [id, version]);
+  const row = await db.collection<PolicyRow>('policies').findOne({ project_id: id, version });
   if (!row) throw new ServiceError(404, 'POLICY_NOT_FOUND', 'This policy version could not be found.');
   return row;
 }
 
 export async function listPolicies(db: Database, id: string) {
-  const { rows } = await db.query<PolicyRow>('SELECT * FROM policies WHERE project_id=$1 ORDER BY version DESC', [id]);
+  const rows = await db.collection<PolicyRow>('policies').find({ project_id: id }).sort({ version: -1 }).toArray();
   return rows.map(policyView);
 }
 
-export async function insertPolicy(db: Database, actor: 'operator' | 'demo', projectId: string, policy: Policy) {
-  const { rows: [row] } = await db.query<PolicyRow>(
-    `INSERT INTO policies(project_id,version,policy)
-     SELECT $1, COALESCE(MAX(version),0)+1, $2 FROM policies WHERE project_id=$1 RETURNING *`, [projectId, policy],
-  );
+export async function insertPolicy(db: Database, actor: 'operator', projectId: string, policy: Policy) {
+  const policies = db.collection<PolicyRow>('policies');
+  // The caller holds the project lease while allocating the next version.
+  const latest = await policies.findOne({ project_id: projectId }, { sort: { version: -1 }, projection: { version: 1 } });
+  const row: PolicyRow = {
+    project_id: projectId, version: (latest?.version ?? 0) + 1, policy, activation_hash: null, created_at: new Date(),
+  };
+  await policies.insertOne({ ...row });
   await audit(db, actor, 'policy.created', projectId, { version: row.version });
   return row;
 }
@@ -110,54 +112,64 @@ export async function activePolicy(db: Database, project: ProjectRow): Promise<(
   return { projectId: project.id, version: row.version, policy: row.policy, activationHash: row.activation_hash };
 }
 
-async function publishable(db: Database, project: ProjectRow, chain?: ChainAdapter) {
-  if (!chain?.enabled || project.owner_key !== operatorOwner) return false;
-  return (await activePolicy(db, project))?.activationHash !== null && project.active_version !== null;
-}
-
-export function activatePolicy(pool: Pool, actor: 'operator' | 'demo', projectId: string, version: number, chain?: ChainAdapter) {
-  return inTransaction(pool, async (db) => {
-    const project = await findProject(db, projectId, true);
+export function activatePolicy(db: Database, actor: 'operator', projectId: string, version: number, chain?: ChainAdapter) {
+  return withLock(db, 'project:' + projectId, async () => {
+    const project = await findProject(db, projectId);
     requireWritable(project);
     const policy = await findPolicy(db, projectId, version);
     if (project.active_version !== null && version < project.active_version) {
       throw new ServiceError(409, 'POLICY_VERSION_ORDER', 'Create a new version to restore this configuration.');
     }
-    if (chain?.enabled && project.owner_key === operatorOwner && !policy.activation_hash) {
-      const { hash } = await chain.publish({ projectId, version, policy: policy.policy });
-      await db.query('UPDATE policies SET activation_hash=$3 WHERE project_id=$1 AND version=$2', [projectId, version, hash]);
-    } else if (project.active_version === version) {
-      return projectView(project);
+    if (!policy.activation_hash) {
+      if (!chain?.enabled) throw new ServiceError(503, 'LIVE_UNAVAILABLE', 'Provision Atlantic sponsorship before activating this version.');
+      const { hash } = await withLock(db, 'chain-writer', async () => {
+        if (project.paused && !(await activePolicy(db, project))?.activationHash) {
+          await chain.setPaused({ projectId, paused: true });
+        }
+        return chain.publish({ projectId, version, policy: policy.policy });
+      });
+      await db.collection<PolicyRow>('policies').updateOne({ project_id: projectId, version }, { $set: { activation_hash: hash } });
     }
-    const { rows: [updated] } = await db.query<ProjectRow>('UPDATE projects SET active_version=$2 WHERE id=$1 RETURNING *', [projectId, version]);
+    if (project.active_version === version) return projectView(project);
+    const updated = { ...project, active_version: version };
+    await db.collection<ProjectRow>('projects').updateOne({ id: projectId }, { $set: { active_version: version } });
     await audit(db, actor, 'policy.activated', projectId, { version });
     return projectView(updated);
   });
 }
 
-export function pauseProject(pool: Pool, actor: 'operator' | 'demo', projectId: string, paused: boolean, chain?: ChainAdapter) {
-  return inTransaction(pool, async (db) => {
-    const project = await findProject(db, projectId, true);
+export function pauseProject(db: Database, actor: 'operator', projectId: string, paused: boolean, chain?: ChainAdapter) {
+  return withLock(db, 'project:' + projectId, async () => {
+    const project = await findProject(db, projectId);
     requireWritable(project);
     if (project.paused === paused) return projectView(project);
-    const tx = (await publishable(db, project, chain)) ? await chain!.setPaused({ projectId, paused }) : null;
-    const { rows: [updated] } = await db.query<ProjectRow>('UPDATE projects SET paused=$2 WHERE id=$1 RETURNING *', [projectId, paused]);
-    await audit(db, actor, paused ? 'project.paused' : 'project.resumed', projectId, { hash: tx?.hash ?? null });
+    let hash: string | undefined;
+    if ((await activePolicy(db, project))?.activationHash) {
+      if (!chain?.enabled) throw new ServiceError(503, 'LIVE_UNAVAILABLE', 'Restore the Atlantic connection before changing a published pause state.');
+      hash = (await withLock(db, 'chain-writer', () => chain.setPaused({ projectId, paused }))).hash;
+    }
+    const updated = { ...project, paused };
+    await db.collection<ProjectRow>('projects').updateOne({ id: projectId }, { $set: { paused } });
+    await audit(db, actor, paused ? 'project.paused' : 'project.resumed', projectId, { hash: hash ?? null });
     return projectView(updated);
   });
 }
 
-export function updateProject(pool: Pool, actor: 'operator' | 'demo', projectId: string, input: ProjectPatch, chain?: ChainAdapter) {
-  return inTransaction(pool, async (db) => {
-    const before = await findProject(db, projectId, true);
+export function updateProject(db: Database, actor: 'operator', projectId: string, input: ProjectPatch, chain?: ChainAdapter) {
+  return withLock(db, 'project:' + projectId, async () => {
+    const before = await findProject(db, projectId);
     const archived = input.archived ?? before.archived;
     const needsPause = archived && !before.paused;
-    if (needsPause && await publishable(db, before, chain)) await chain!.setPaused({ projectId, paused: true });
-    const { rows: [updated] } = await db.query<ProjectRow>(
-      'UPDATE projects SET name=$2,description=$3,dapp_url=$4,archived=$5,paused=$6 WHERE id=$1 RETURNING *',
-      [projectId, input.name ?? before.name, input.description ?? before.description,
-        input.dappUrl === undefined ? before.dapp_url : input.dappUrl, archived, archived || before.paused],
-    );
+    if (needsPause && (await activePolicy(db, before))?.activationHash) {
+      if (!chain?.enabled) throw new ServiceError(503, 'LIVE_UNAVAILABLE', 'Restore the Atlantic connection before archiving a live project.');
+      await withLock(db, 'chain-writer', () => chain.setPaused({ projectId, paused: true }));
+    }
+    const changes = {
+      name: input.name ?? before.name, description: input.description ?? before.description,
+      dapp_url: input.dappUrl === undefined ? before.dapp_url : input.dappUrl, archived, paused: archived || before.paused,
+    };
+    const updated = { ...before, ...changes };
+    await db.collection<ProjectRow>('projects').updateOne({ id: projectId }, { $set: changes });
     await audit(db, actor, archived && !before.archived ? 'project.archived' : 'project.updated', projectId);
     return projectView(updated);
   });

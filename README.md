@@ -8,19 +8,14 @@ SponsorOS is a Track 2 developer toolkit for native gas sponsorship on Pharos At
 | SponsorFlow | Edit eligible wallets, calls and limits in a form or JSON. Save and activate immutable policy versions. |
 | QuotaGuard | Reserve wallet, project and sponsor allowance on-chain. Inspect the remaining capacity and pause sponsorship. |
 | SponsorKit | Pack a TypeScript SDK, preflight the original sender’s call, and submit a native transaction. |
-| SponsorSim | Run and export policy scenarios against isolated inputs and allowance snapshots. |
+| SponsorSim | Check actual calls against the project's active policy and Atlantic state. |
 | SponsorWatch | Filter real service activity and reconcile actual spend from confirmed evidence. |
 
-## Run locally
+## Use SponsorOS
 
-```sh
-npm ci
-npm run dev
-```
+Open the Vercel site and sign in as the operator after configuring Atlas. Create a project, save its policy and issue an API key for a trusted integration. Activate the policy when the project has a verified Atlantic sponsor. [SponsorOS](https://sponsoros-lime.vercel.app)
 
-Open `http://127.0.0.1:3000` and select **Open guided demo**. The dev runner starts a local PostgreSQL cluster under `.sponsoros/` unless `DATABASE_URL` is set. Set `SPONSOROS_OPERATOR_PASSWORD` in a local `.env` before starting to use the operator console. The guided demo and simulations are available without that password.
-
-For a standalone SDK integration, use [SDK_DOCUMENTATION.md](SDK_DOCUMENTATION.md). For the complete walkthrough, see [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
+Install the CLI for project administration, preflight, signing and verification. [CLI instructions](packages/cli/README.md) · [SDK guide](SDK_DOCUMENTATION.md) · [Production walkthrough](DEMO_SCRIPT.md)
 
 ## Atlantic status
 
@@ -33,4 +28,4 @@ npx playwright install chromium
 npm run check
 ```
 
-Install Foundry and the Chromium runtime libraries for your OS before running the full check. [TEST_REPORT.md](TEST_REPORT.md) records actual runs and verification status. [DEPLOYMENT.md](DEPLOYMENT.md) covers local roles, deployment and Render setup. [API_REFERENCE.md](API_REFERENCE.md) describes the project API. [SECURITY.md](SECURITY.md) describes the signing and quota boundaries.
+Install Foundry and Chromium's OS libraries before running the full check. The integration suite starts isolated MongoDB fixtures. [Test report](TEST_REPORT.md) · [Vercel and Atlas setup](DEPLOYMENT.md) · [Project API](API_REFERENCE.md) · [Signing and quota boundaries](SECURITY.md)

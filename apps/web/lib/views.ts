@@ -3,7 +3,7 @@ export const views = [
   { id: "flow", name: "SponsorFlow", subtitle: "Policies" },
   { id: "quota", name: "QuotaGuard", subtitle: "Usage & limits" },
   { id: "watch", name: "SponsorWatch", subtitle: "Transactions" },
-  { id: "sim", name: "SponsorSim", subtitle: "Scenarios" },
+  { id: "sim", name: "SponsorSim", subtitle: "Preflight" },
   { id: "kit", name: "SponsorKit", subtitle: "SDK & examples" },
   { id: "hub", name: "SponsorHub", subtitle: "Projects & access" },
 ] as const;

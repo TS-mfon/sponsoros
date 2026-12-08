@@ -1,10 +1,10 @@
 # Deploy SponsorOS
 
-## Local and hosted app
+## Vercel production
 
-Run `npm ci` and `npm run dev` for the local project. For a production-mode check, run `npm run build` followed by `npm run dev -- --production` to reuse the local database runner.
+SponsorOS runs on Vercel at `https://sponsoros-lime.vercel.app`. Use the Next.js framework, Node 26, `apps/web` as Root Directory and include the workspace outside that directory. Install from the workspace root with `MONGOMS_DISABLE_POSTINSTALL=1 npm ci` and run `npm run build:packages --prefix ../.. && npm run build` from the web directory.
 
-Import `render.yaml` as a Blueprint using the authorized TS-mfon GitHub repository. Render runs the Node web service and supplies the PostgreSQL connection string. Set the operator password in Render's secret environment settings. Check `/api/v1/health` and `/api/v1/readiness` before publishing the judge URL. Use `SPONSOROS_ORIGIN` for a custom HTTPS host. The free service resumes from idle and the database follows Render's retention policy. [Render free tier](https://render.com/docs/free)
+Set `MONGODB_URI` as a sensitive production variable with access to `MONGODB_DB` (default `sponsoros`). Configure `SPONSOROS_OPERATOR_PASSWORD` and `CRON_SECRET` as sensitive variables. For a fixed custom HTTPS host, set `SPONSOROS_ORIGIN`. Redeploy after updating secrets, then check `/api/v1/health` and `/api/v1/readiness`.
 
 ## Atlantic setup
 
@@ -35,4 +35,4 @@ npm run deploy:atlantic
 npm run verify:atlantic
 ```
 
-5. For the public demo, set `SPONSOROS_DEMO_PROJECT_ID` to an operator-controlled project ID and supply the pre-activated demo sender in `SPONSOROS_DEMO_PRIVATE_KEY`. Publish a policy with that single wallet, `setPositive(uint256)` on the deployed PositiveCounter, the project call count and gas limits. The adapter enforces a maximum of 20 reservations per UTC day and sets a lifetime cap of 100 or less. Confirm readiness and execute the public workflow with a separate visitor session.
+5. Publish a policy from SponsorFlow and issue a project API key for each trusted integration. Use SponsorSim to check the actual target, calldata and sender. Run `sponsoros verify --live` with the documented arguments for your owned accounts, then check the actual receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)

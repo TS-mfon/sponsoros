@@ -1,6 +1,6 @@
 import {
   createPublicClient, createWalletClient, defineChain, encodeFunctionData, ExecutionRevertedError,
-  BaseError, http, keccak256, parseAbiItem, parseSignature, zeroAddress,
+  BaseError, http, keccak256, parseAbiItem, zeroAddress,
 } from 'viem';
 import type { Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -9,7 +9,7 @@ import type { NativeTransaction, SenderSignature, ChainAdapter, ProjectPolicy, P
 import { ServiceError } from './chain.js';
 import { evaluatePolicy, policyLimits, type Transaction } from './policy.js';
 import { parseAddress, parseDedicatedRpc, parsePrivateKey, parseProvisioning, readField } from './provisioning.js';
-import { guardAbi, referenceAbi, projectKey, reservationKey, decisionFor, type OnchainQuota, type ReservationRequest, type StoredReservation } from './guard-abi.js';
+import { guardAbi, projectKey, reservationKey, decisionFor, type OnchainQuota, type ReservationRequest, type StoredReservation } from './guard-abi.js';
 import { observeAtlantic } from './settlement.js';
 
 export const atlanticChainId = 688689;
@@ -19,7 +19,6 @@ const policyPublished = parseAbiItem('event PolicyPublished(bytes32 indexed proj
 type Keys = { issuer: Hex; operator: Hex };
 type Options = {
   url: string; sponsor: Address; keys: Keys; provisioning: ReturnType<typeof parseProvisioning>;
-  demo?: { projectId: string; privateKey: Hex; target: Address };
 };
 
 export function atlanticClients(url: string) {
@@ -88,17 +87,10 @@ export function quotaView(next: ProjectPolicy, state: OnchainQuota): QuotaSnapsh
 }
 
 export function createAtlanticAdapter(options: Options): ChainAdapter {
-  const { sponsor, provisioning, demo } = options;
+  const { sponsor, provisioning } = options;
   const { publicClient: client, wallet } = atlanticClients(options.url);
   const operator = wallet(options.keys.operator);
   const issuer = wallet(options.keys.issuer);
-  const demoAccount = demo ? privateKeyToAccount(demo.privateKey) : undefined;
-  const demoTransaction: Transaction | undefined = demo && demoAccount ? {
-    sender: demoAccount.address.toLowerCase() as Address,
-    to: demo.target,
-    data: encodeFunctionData({ abi: referenceAbi, functionName: 'setPositive', args: [1n] }),
-    value: '0',
-  } : undefined;
   let writes: Promise<unknown> = Promise.resolve();
 
   async function assertAtlantic() {
@@ -133,18 +125,7 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
     if (!active) throw new ServiceError(422, 'ACTIVATION_REQUIRED', 'Activate the sender once using the Pharos instructions.');
   }
 
-  function ensureDemoPolicy(next: ProjectPolicy) {
-    if (!demoTransaction || next.projectId !== demo?.projectId) return;
-    const policy = next.policy;
-    if (policy.allowAnyWallet || policy.wallets.length !== 1 || policy.wallets[0] !== demoTransaction.sender ||
-        policy.calls.length !== 1 || policy.calls[0]?.target !== demoTransaction.to ||
-        policy.calls[0]?.selector !== demoTransaction.data.slice(0, 10) || policy.projectDailyLimit > 20) {
-      throw new ServiceError(422, 'DEMO_POLICY_SCOPE', 'The public project must use the fixed demo wallet and call with at most 20 reservations per day.');
-    }
-  }
-
   async function quote(input: ProjectPolicy & { transaction: Transaction }): Promise<ReservationRequest> {
-    ensureDemoPolicy(input);
     const { transaction, policy } = input;
     const local = evaluatePolicy(policy, transaction);
     if (!local.eligible) throw new ServiceError(422, local.code, local.message);
@@ -262,10 +243,7 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
 
   return {
     enabled: true,
-    demoProjectId: demo?.projectId,
-    demoTransaction,
     async publish(next) {
-      ensureDemoPolicy(next);
       return schedule(async () => {
         await assertAtlantic();
         const policy = next.policy;
@@ -278,12 +256,6 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
           dailyBudgetWei: BigInt(policy.dailyBudgetWei), weeklyBudgetWei: BigInt(policy.weeklyBudgetWei),
           maxGas: BigInt(policy.maxGas), maxFeePerGasWei: BigInt(policy.maxFeePerGasWei),
         }, policy.wallets, policy.calls];
-        if (next.projectId === demo?.projectId) {
-          const state = await callGuard('quota', [key, demoTransaction!.sender]) as OnchainQuota;
-          if (state.projectLifetimeLimit === 0n || state.projectLifetimeLimit > 100n) {
-            await write(operator, 'setProjectLifetimeLimit', [key, 100n]);
-          }
-        }
         return publishPolicy(key, version, args);
       });
     },
@@ -308,12 +280,6 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
         const existing = await previousReservation(id, input);
         if (existing) return { transaction: existing, senderDigest: senderDigest(existing) };
         const request = await quote(input);
-        if (demo && input.projectId === demo.projectId) {
-          const state = await callGuard('quota', [request.projectId, request.sender]) as OnchainQuota;
-          if (state.projectLifetimeLimit === 0n || state.projectLifetimeLimit > 100n || request.data !== demoTransaction!.data) {
-            throw new ServiceError(503, 'DEMO_BOUNDS_UNAVAILABLE', 'The public demo needs its fixed on-chain limits.');
-          }
-        }
         const decision = await preview(request);
         if (!decision.eligible) throw new ServiceError(422, decision.code, decision.message, decision.evidence);
         const result = await write(issuer, 'reserve', [id, request]);
@@ -366,11 +332,6 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
         locked: async (payer, blockNumber) => (await vault(payer, blockNumber)).locked,
       }, hash, provisioning.settlementBasis);
     },
-    demoSign: demoAccount ? async ({ senderDigest: hash }) => {
-      const { r, s, yParity } = parseSignature(await demoAccount.sign({ hash }));
-      if (yParity !== 0 && yParity !== 1) throw new Error('Invalid demo signer parity');
-      return { r, s, yParity };
-    } : undefined,
   };
 }
 
@@ -398,18 +359,13 @@ export function atlanticFromEnvironment(env: NodeJS.ProcessEnv = process.env): C
   const missing = configuration.filter(([name]) => !env[name]).map(([, description]) => description);
   if (missing.length) return offline(missing);
   try {
-    const demo = env.SPONSOROS_DEMO_PROJECT_ID && env.SPONSOROS_REFERENCE_APP && env.SPONSOROS_DEMO_PRIVATE_KEY ? {
-      projectId: env.SPONSOROS_DEMO_PROJECT_ID,
-      privateKey: parsePrivateKey(env.SPONSOROS_DEMO_PRIVATE_KEY),
-      target: parseAddress(env.SPONSOROS_REFERENCE_APP),
-    } : undefined;
     return createAtlanticAdapter({
       url: parseDedicatedRpc(env.ATLANTIC_RPC_URL),
       sponsor: parseAddress(env.SPONSOROS_SPONSOR_ADDRESS),
       provisioning: parseProvisioning(env.SPONSOROS_PROVISIONING!),
       keys: {
         issuer: parsePrivateKey(env.SPONSOROS_ISSUER_PRIVATE_KEY), operator: parsePrivateKey(env.SPONSOROS_OPERATOR_PRIVATE_KEY),
-      }, demo,
+      },
     });
   } catch {
     return offline(['Check the dedicated RPC, provisioning descriptor, contract address and server signer settings.']);

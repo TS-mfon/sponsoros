@@ -13,6 +13,9 @@ export function useResource<T>(path: string | null) {
   const [result, setResult] = useState<Resource<T>>();
   const [refreshCount, setRefreshCount] = useState(0);
   const refresh = useCallback(() => setRefreshCount((count) => count + 1), []);
+  const replace = useCallback((data: T) => {
+    if (path) setResult({ path, data });
+  }, [path]);
 
   useEffect(() => {
     if (!path) return;
@@ -31,5 +34,5 @@ export function useResource<T>(path: string | null) {
   }, [path, refreshCount]);
 
   const current = result?.path === path ? result : undefined;
-  return { data: current?.data, error: current?.error, loading: Boolean(path && !current), refresh };
+  return { data: current?.data, error: current?.error, loading: Boolean(path && !current), refresh, replace };
 }

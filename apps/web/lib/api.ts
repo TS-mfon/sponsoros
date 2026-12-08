@@ -1,4 +1,4 @@
-export type Role = "operator" | "demo" | "anonymous";
+export type Role = "operator" | "anonymous";
 
 export interface Project {
   id: string;
@@ -15,7 +15,6 @@ export interface Readiness {
   network: "pharos-atlantic";
   chainId: number;
   live: boolean;
-  demoLive: boolean;
   blockers: string[];
 }
 
@@ -85,19 +84,11 @@ export interface Activity {
   cursor?: string | null;
 }
 
-export interface Simulation {
-  id: string;
-  kind: "simulation";
-  createdAt: string;
-  results: {
-    scenario: string;
-    input?: unknown;
-    expected?: { eligible: boolean; code: string };
-    actual: { eligible: boolean; code: string; message?: string };
-    passed: boolean;
-    details?: unknown;
-    error?: { code: string; message: string };
-  }[];
+export interface Eligibility {
+  eligible: boolean;
+  code: string;
+  message: string;
+  evidence?: Record<string, unknown>;
 }
 
 export interface Quota {

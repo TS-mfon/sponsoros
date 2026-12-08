@@ -1,98 +1,69 @@
 "use client";
 
-import { Download, Play } from "lucide-react";
+import { ArrowUpRight, ScanLine } from "lucide-react";
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
-import { Badge, EmptyState, JsonBlock, Loading, Notice, PageHeader } from "@/components/ui";
-import { apiRequest, projectPath, type Project, type Simulation } from "@/lib/api";
-import { datetime, download, errorMessage, titleCase } from "@/lib/format";
-import { useResource } from "@/lib/use-resource";
-
-const scenarios = [
-  ["eligible", "Eligible call"],
-  ["ineligible-wallet", "Wallet eligibility"],
-  ["wallet-quota", "Wallet quota"],
-  ["project-quota", "Project quota"],
-  ["global-budget", "Global budget"],
-  ["unsupported-contract", "Contract allowlist"],
-  ["unsupported-function", "Function allowlist"],
-  ["invalid-policy", "Invalid policy"],
-  ["repeated", "Duplicate request"],
-  ["concurrent", "Concurrent reservations"],
-] as const;
-
-function Report({ report }: { report: Simulation }) {
-  const passing = report.results.filter((result) => result.passed).length;
-  return <section className="panel stack">
-    <div className="section-heading">
-      <div><h2>Scenario report</h2><p className="muted">{datetime(report.createdAt)}</p></div>
-      <Badge tone={passing === report.results.length ? "positive" : "notice"}>{passing} / {report.results.length} passed</Badge>
-    </div>
-    <div className="request-list">
-      {report.results.map((result) => <details className="request-record" key={result.scenario}>
-        <summary><strong>{scenarios.find(([id]) => id === result.scenario)?.[1] ?? titleCase(result.scenario)}</strong><code>{result.actual.code}</code><Badge tone={result.passed ? "positive" : "negative"}>{result.passed ? "Pass" : "Fail"}</Badge></summary>
-        <div className="request-details stack">
-          {result.actual.message ? <p>{result.actual.message}</p> : null}
-          <JsonBlock value={{ expected: result.expected, actual: result.actual, input: result.input, details: result.details, error: result.error }} />
-        </div>
-      </details>)}
-    </div>
-    <div><button className="button button-small" type="button" onClick={() => download("sponsoros-simulation-" + report.id + ".json", JSON.stringify(report, null, 2))}><Download size={15} aria-hidden="true" /> Export report</button></div>
-  </section>;
-}
+import { Badge, JsonBlock, Notice, PageHeader } from "@/components/ui";
+import { apiRequest, projectPath, type Eligibility, type Project } from "@/lib/api";
+import { errorMessage } from "@/lib/format";
+import { viewHref } from "@/lib/views";
 
 export function Sim({ project }: { project: Project }) {
-  const [selected, setSelected] = useState(() => new Set<string>(scenarios.map(([id]) => id)));
-  const [report, setReport] = useState<Simulation>();
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<Eligibility>();
   const [error, setError] = useState("");
-  const path = projectPath(project.id) + "/simulations";
-  const history = useResource<{ simulations: Simulation[] }>(path);
 
-  async function simulate(event: FormEvent<HTMLFormElement>) {
+  async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setBusy(true);
+    const data = new FormData(event.currentTarget);
+    const input = Object.fromEntries(
+      Array.from(data.entries(), ([key, value]) => [key, String(value).trim()] as const)
+        .filter(([, value]) => value !== ""),
+    );
+    setPending(true);
     setError("");
+    setResult(undefined);
     try {
-      const result = await apiRequest<{ simulation: Simulation }>(path, { method: "POST", body: { scenarios: [...selected] } });
-      setReport(result.simulation);
-      history.refresh();
+      setResult(await apiRequest<Eligibility>(projectPath(project.id) + "/eligibility", {
+        method: "POST",
+        body: { transaction: { value: "0", ...input } },
+      }));
     } catch (issue) {
       setError(errorMessage(issue));
     } finally {
-      setBusy(false);
+      setPending(false);
     }
   }
 
-  function toggle(id: string) {
-    setSelected((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
   return <div className="page-stack">
-    <PageHeader title="SponsorSim" description="Exercise your policy against isolated wallet, quota, replay, and concurrency scenarios." />
-    <form className="panel stack" onSubmit={simulate}>
-      <div className="section-heading"><div><h2>Policy scenarios</h2><p className="muted">{project.activeVersion ? "Runs against policy v" + project.activeVersion + "." : "Runs against the latest saved policy."}</p></div><Badge>Isolated simulation</Badge></div>
-      <fieldset className="form-group">
-        <legend>Choose scenarios</legend>
-        <div className="scenario-grid">{scenarios.map(([id, label]) => (
-          <label className="check" key={id}><input type="checkbox" checked={selected.has(id)} onChange={() => toggle(id)} /> {label}</label>
-        ))}</div>
-      </fieldset>
-      {error ? <Notice tone="negative">{error}</Notice> : null}
-      <div><button className="button button-primary" type="submit" disabled={busy || !selected.size || project.archived}><Play size={16} aria-hidden="true" /> {busy ? "Running scenarios…" : "Run scenarios"}</button></div>
+    <PageHeader title="SponsorSim" description="Check your transaction against the active project policy and current Atlantic state.">
+      <Badge>{project.activeVersion ? "Policy v" + project.activeVersion : "No active policy"}</Badge>
+    </PageHeader>
+    <form className="panel stack form-panel" onSubmit={check}>
+      <div className="section-heading">
+        <div><h2>Transaction preflight</h2><p className="muted">Preview eligibility without broadcasting a transaction or reserving quota.</p></div>
+      </div>
+      <div className="field-grid">
+        <label className="field"><span>Sender address</span><input className="mono" name="sender" autoComplete="off" spellCheck={false} pattern="0x[0-9A-Fa-f]{40}" placeholder="0x…" required /></label>
+        <label className="field"><span>Target contract</span><input className="mono" name="to" autoComplete="off" spellCheck={false} pattern="0x[0-9A-Fa-f]{40}" placeholder="0x…" required /></label>
+      </div>
+      <label className="field"><span>Call data</span><textarea className="mono" name="data" autoComplete="off" spellCheck={false} placeholder="0x…" rows={3} required /></label>
+      <div className="field-grid">
+        <label className="field"><span>Value (wei)</span><input className="mono" name="value" inputMode="numeric" pattern="[0-9]+" defaultValue="0" required /></label>
+        <label className="field"><span>Gas limit <small>Optional</small></span><input className="mono" name="gasLimit" inputMode="numeric" pattern="[0-9]+" /></label>
+        <label className="field"><span>Maximum fee per gas (wei) <small>Optional</small></span><input className="mono" name="maxFeePerGas" inputMode="numeric" pattern="[0-9]+" /></label>
+        <label className="field"><span>Priority fee per gas (wei) <small>Optional</small></span><input className="mono" name="maxPriorityFeePerGas" inputMode="numeric" pattern="[0-9]+" /></label>
+      </div>
+      <div className="button-row">
+        <button className="button button-primary" type="submit" disabled={pending}><ScanLine size={17} aria-hidden="true" />{pending ? "Checking eligibility…" : "Check eligibility"}</button>
+        <Link className="text-link" href={viewHref("flow", project.id)}>Manage policy <ArrowUpRight size={15} aria-hidden="true" /></Link>
+      </div>
     </form>
-    {report ? <Report report={report} /> : null}
-    <section className="panel stack">
-      <h2>Previous reports</h2>
-      {history.loading ? <Loading>Loading reports</Loading> : null}
-      {history.error ? <Notice tone="negative">{history.error}</Notice> : null}
-      {history.data?.simulations.length ? <ul className="record-list">
-        {history.data.simulations.map((item) => <li key={item.id}><span>{datetime(item.createdAt)}</span><button className="button button-small" type="button" onClick={() => setReport(item)}>Open report</button></li>)}
-      </ul> : history.data ? <EmptyState title="No simulation reports yet">Run scenarios to create a report for this project.</EmptyState> : null}
-    </section>
+    {error ? <Notice tone="negative">{error}</Notice> : null}
+    {result ? <section className="panel stack" aria-labelledby="preflight-result">
+      <div className="section-heading"><h2 id="preflight-result">Preflight result</h2><Badge tone={result.eligible ? "positive" : "notice"}>{result.eligible ? "Eligible" : "Ineligible"}</Badge></div>
+      <Notice tone={result.eligible ? "positive" : "notice"}><strong className="mono">{result.code}</strong><p>{result.message}</p></Notice>
+      {result.evidence && Object.keys(result.evidence).length ? <><h3>Evidence</h3><JsonBlock value={result.evidence} /></> : null}
+    </section> : null}
   </div>;
 }

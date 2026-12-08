@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
-import { rateLimit } from './auth.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { Filter } from 'mongodb';
 import { type Address, type ChainAdapter, type ChainObservation, type Hex, type NativeTransaction, type PreflightResult, type SenderSignature, ServiceError } from './chain.js';
-import { audit, type Database, inTransaction } from './database.js';
-import { evaluatePolicy, policyLimits, seedPolicy, type Transaction } from './policy.js';
+import { audit, type Database, withLock } from './database.js';
+import { evaluatePolicy, policyLimits, type Transaction } from './policy.js';
 import { activePolicy, findProject, type ProjectRow } from './projects.js';
 
 type RequestStatus = 'preparing' | 'prepared' | 'submission_pending' | 'submitted' | 'confirmed' | 'reverted' | 'rejected' | 'failed';
@@ -12,6 +12,8 @@ export interface RequestRow {
   id: string;
   project_id: string;
   chain_project_id: string;
+  idempotency_key: string;
+  version: number | null;
   intent: Transaction;
   status: RequestStatus;
   code: string | null;
@@ -50,13 +52,23 @@ export function preparationView(row: RequestRow) {
   return { request: requestView(row), transaction: row.native_transaction, senderDigest: row.sender_digest };
 }
 
-export async function requestById(db: Database, projectId: string, requestId: string, options: { lock?: boolean; funding?: boolean } = {}): Promise<RequestRow> {
-  const scope = options.funding ? '(project_id=$2 OR chain_project_id=$2)' : 'project_id=$2';
-  const { rows: [row] } = await db.query<RequestRow>(
-    `SELECT * FROM sponsorship_requests WHERE id=$1 AND ${scope}${options.lock ? ' FOR UPDATE' : ''}`, [requestId, projectId],
-  );
+const requests = (db: Database) => db.collection<RequestRow>('sponsorship_requests');
+
+export async function requestById(db: Database, projectId: string, requestId: string, options: { funding?: boolean } = {}): Promise<RequestRow> {
+  const scope = options.funding ? { $or: [{ project_id: projectId }, { chain_project_id: projectId }] } : { project_id: projectId };
+  const row = await requests(db).findOne({ id: requestId, ...scope });
   if (!row) throw new ServiceError(404, 'REQUEST_NOT_FOUND', 'The sponsorship request was not found.');
   return row;
+}
+
+async function updateRequest(db: Database, row: RequestRow, changes: Partial<RequestRow>) {
+  const updated = await requests(db).findOneAndUpdate(
+    { id: row.id, project_id: row.project_id },
+    { $set: { ...changes, updated_at: new Date() } },
+    { returnDocument: 'after' },
+  );
+  if (!updated) throw new ServiceError(404, 'REQUEST_NOT_FOUND', 'The sponsorship request was not found.');
+  return updated;
 }
 
 async function localPreflight(db: Database, project: ProjectRow, transaction: Transaction, chain?: ChainAdapter) {
@@ -104,50 +116,54 @@ function rejectionStatus(code: string | null) {
 async function failPreparation(db: Database, row: RequestRow, decision: PreflightResult | ServiceError) {
   const error = decision instanceof ServiceError ? decision : new ServiceError(rejectionStatus(decision.code), decision.code, decision.message, decision.evidence);
   const status = error.status >= 500 || error.status === 429 ? 'preparing' : 'rejected';
-  const { rows: [updated] } = await db.query<RequestRow>(
-    'UPDATE sponsorship_requests SET status=$2,code=$3,message=$4,updated_at=now() WHERE id=$1 RETURNING *',
-    [row.id, status, decision.code, decision.message],
-  );
+  const updated = await updateRequest(db, row, { status, code: decision.code, message: decision.message });
   if (status === 'rejected') await audit(db, 'service', 'request.rejected', row.project_id, { id: row.id, code: decision.code });
   return { row: updated, error };
 }
 
-export async function prepareRequest(pool: Pool, input: {
-  projectId: string; chainProjectId?: string; idempotencyKey: string; transaction: Transaction; chain?: ChainAdapter;
+export async function prepareRequest(db: Database, input: {
+  projectId: string; idempotencyKey: string; transaction: Transaction; chain?: ChainAdapter;
 }) {
-  const chainProjectId = input.chainProjectId ?? input.projectId;
-  const payload = JSON.stringify(input.transaction);
-  await pool.query(
-    `INSERT INTO sponsorship_requests(id,project_id,chain_project_id,idempotency_key,intent,status)
-     VALUES ($1,$2,$3,$4,$5,'preparing') ON CONFLICT (project_id,idempotency_key) DO NOTHING`,
-    [randomUUID(), input.projectId, chainProjectId, input.idempotencyKey, payload],
-  );
-  const result = await inTransaction(pool, async (db) => {
-    const chainProject = await findProject(db, chainProjectId, true);
-    const { rows: [row] } = await db.query<RequestRow & { same_intent: boolean }>(
-      `SELECT *, intent=$3::jsonb AND chain_project_id=$4 AS same_intent FROM sponsorship_requests
-       WHERE project_id=$1 AND idempotency_key=$2 FOR UPDATE`, [input.projectId, input.idempotencyKey, payload, chainProjectId],
+  const { projectId, idempotencyKey, chain } = input;
+  const intent = JSON.parse(JSON.stringify(input.transaction)) as Transaction;
+  const result = await withLock(db, `project:${projectId}`, async () => {
+    const project = await findProject(db, projectId);
+    const now = new Date();
+    const saved = await requests(db).findOneAndUpdate(
+      { project_id: projectId, idempotency_key: idempotencyKey },
+      { $setOnInsert: {
+        id: randomUUID(), project_id: projectId, chain_project_id: projectId, idempotency_key: idempotencyKey,
+        intent, status: 'preparing', version: null, code: null, message: null, native_transaction: null,
+        sender_digest: null, reservation_hash: null, raw: null, hash: null, receipt: null, fee_payer: null,
+        fee_wei: null, settlement: null, created_at: now, updated_at: now, submitted_at: null, confirmed_at: null, checked_at: null,
+      } },
+      { upsert: true, returnDocument: 'after' },
     );
-    if (!row.same_intent) throw new ServiceError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key belongs to a different transaction.');
-    if (row.status === 'rejected' && !row.native_transaction) {
-      return { row, error: new ServiceError(rejectionStatus(row.code), row.code ?? 'REJECTED', row.message ?? 'Sponsorship was rejected.') };
+    if (!saved) throw new ServiceError(503, 'REQUEST_UNAVAILABLE', 'The request could not be saved. Retry with the original idempotency key.');
+    if (!isDeepStrictEqual(saved.intent, intent) || saved.chain_project_id !== projectId) {
+      throw new ServiceError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key belongs to a different transaction.');
     }
-    if (row.status !== 'preparing') return { row };
-    try {
-      const { result: decision, active } = await localPreflight(db, chainProject, row.intent, input.chain);
-      if (!decision.eligible || !active || !input.chain) return failPreparation(db, row, decision);
-      if (chainProjectId !== input.projectId) await rateLimit(db, 'demo.live', 12, 3600);
-      const prepared = await input.chain.reserve({ ...active, requestId: row.id, transaction: row.intent });
-      const { rows: [updated] } = await db.query<RequestRow>(
-        `UPDATE sponsorship_requests SET status='prepared',version=$2,native_transaction=$3,sender_digest=$4,
-         reservation_hash=$5,code=NULL,message=NULL,updated_at=now() WHERE id=$1 RETURNING *`,
-        [row.id, active.version, prepared.transaction, prepared.senderDigest, prepared.reservationHash ?? null],
-      );
-      await audit(db, 'service', 'request.prepared', row.project_id, { id: row.id, reservationHash: prepared.reservationHash ?? null });
+    return withLock(db, `request:${saved.id}`, async () => {
+      const row = await requestById(db, projectId, saved.id);
+      if (row.status === 'rejected' && !row.native_transaction) {
+        return { row, error: new ServiceError(rejectionStatus(row.code), row.code ?? 'REJECTED', row.message ?? 'Sponsorship was rejected.') };
+      }
+      if (row.status !== 'preparing') return { row };
+      const { result: decision, active } = await localPreflight(db, project, row.intent, chain);
+      if (!decision.eligible || !active || !chain) return failPreparation(db, row, decision);
+      let prepared;
+      try {
+        prepared = await withLock(db, 'chain-writer', () => chain.reserve({ ...active, requestId: row.id, transaction: row.intent }));
+      } catch (error) {
+        return failPreparation(db, row, phaseError(error));
+      }
+      const updated = await updateRequest(db, row, {
+        status: 'prepared', version: active.version, native_transaction: prepared.transaction,
+        sender_digest: prepared.senderDigest, reservation_hash: prepared.reservationHash ?? null, code: null, message: null,
+      });
+      await audit(db, 'service', 'request.prepared', row.project_id, { id: row.id, reservationHash: updated.reservation_hash });
       return { row: updated };
-    } catch (error) {
-      return failPreparation(db, row, phaseError(error));
-    }
+    });
   });
   if ('error' in result && result.error) throw result.error;
   return result.row;
@@ -159,107 +175,99 @@ async function observe(db: Database, row: RequestRow, observation: ChainObservat
   }
   const feeWei = observation.receipt && observation.settlement && observation.feePayer &&
     /^\d{1,78}$/.test(observation.feeWei ?? '') ? observation.feeWei : null;
-  const { rows: [updated] } = await db.query<RequestRow>(
-    `UPDATE sponsorship_requests SET status=$2,receipt=COALESCE($3,receipt),fee_payer=COALESCE($4,fee_payer),
-     fee_wei=COALESCE($5,fee_wei),settlement=COALESCE($6,settlement),code=$7,
-     message=$8,confirmed_at=COALESCE($9,confirmed_at),
-     submitted_at=COALESCE(submitted_at,now()),checked_at=now(),updated_at=now() WHERE id=$1 RETURNING *`,
-    [row.id, observation.status, observation.receipt ?? null, observation.feePayer ?? null, feeWei,
-      observation.settlement ?? null, observation.code ?? null, observation.message ?? null, observation.confirmedAt ?? null],
-  );
-  return updated;
+  const now = new Date();
+  return updateRequest(db, row, {
+    status: observation.status, receipt: observation.receipt ?? row.receipt, fee_payer: observation.feePayer ?? row.fee_payer,
+    fee_wei: feeWei ?? row.fee_wei, settlement: observation.settlement ?? row.settlement, code: observation.code ?? null,
+    message: observation.message ?? null, confirmed_at: observation.confirmedAt ? new Date(observation.confirmedAt) : row.confirmed_at,
+    submitted_at: row.submitted_at ?? now, checked_at: now,
+  });
 }
 
 function recentlyChecked(row: RequestRow, interval: number) {
   return row.checked_at !== null && Date.now() - row.checked_at.getTime() < interval;
 }
 
-async function deliver(pool: Pool, row: RequestRow, chain: ChainAdapter, minimumInterval = 0) {
-  const result = await inTransaction(pool, async (db) => {
-    const current = await requestById(db, row.project_id, row.id, { lock: true });
+async function deliver(db: Database, row: RequestRow, chain: ChainAdapter, minimumInterval = 0) {
+  const result = await withLock(db, `request:${row.id}`, async () => {
+    const current = await requestById(db, row.project_id, row.id);
     if (current.status !== 'submission_pending' || !current.raw || !current.hash || recentlyChecked(current, minimumInterval)) {
       return { row: current };
     }
+    let existing;
     try {
-      const existing = await chain.status(current.hash);
-      if (existing) return { row: await observe(db, current, existing) };
-      await chain.broadcast({ raw: current.raw, hash: current.hash });
-      const { rows: [updated] } = await db.query<RequestRow>(
-        `UPDATE sponsorship_requests SET status='submitted',submitted_at=now(),updated_at=now(),checked_at=now(),code=NULL,message=NULL
-         WHERE id=$1 RETURNING *`, [current.id],
-      );
-      await audit(db, 'service', 'request.submitted', current.project_id, { id: current.id, hash: current.hash });
-      return { row: updated };
+      existing = await chain.status(current.hash);
+      if (!existing) await chain.broadcast({ raw: current.raw, hash: current.hash });
     } catch (error) {
       const issue = phaseError(error);
       const next = issue.status >= 500 ? 'submission_pending' : 'rejected';
-      const { rows: [updated] } = await db.query<RequestRow>(
-        'UPDATE sponsorship_requests SET status=$2,code=$3,message=$4,checked_at=now(),updated_at=now() WHERE id=$1 RETURNING *',
-        [current.id, next, issue.code, issue.message],
-      );
+      const updated = await updateRequest(db, current, { status: next, code: issue.code, message: issue.message, checked_at: new Date() });
       return { row: updated, error: issue.status >= 500 ? issue : undefined };
     }
+    if (existing) return { row: await observe(db, current, existing) };
+    const now = new Date();
+    const updated = await updateRequest(db, current, { status: 'submitted', submitted_at: now, checked_at: now, code: null, message: null });
+    await audit(db, 'service', 'request.submitted', current.project_id, { id: current.id, hash: current.hash });
+    return { row: updated };
   });
   if (result.error) throw result.error;
   return result.row;
 }
 
-export async function acceptSignature(pool: Pool, projectId: string, requestId: string, signature: SenderSignature, chain?: ChainAdapter) {
+export async function acceptSignature(db: Database, projectId: string, requestId: string, signature: SenderSignature, chain?: ChainAdapter) {
   if (!chain?.enabled) throw new ServiceError(503, offline.code, offline.message);
-  const record = await inTransaction(pool, async (db) => {
-    const row = await requestById(db, projectId, requestId, { lock: true });
+  const record = await withLock(db, `request:${requestId}`, async () => {
+    const row = await requestById(db, projectId, requestId);
     if (!row.native_transaction) throw new ServiceError(409, 'REQUEST_NOT_PREPARED', 'Sponsorship must be prepared before attaching a signature.');
     if (row.status !== 'prepared') return row;
     const signed = await chain.assemble({ transaction: row.native_transaction, signature, sender: row.intent.sender });
-    const { rows: [updated] } = await db.query<RequestRow>(
-      `UPDATE sponsorship_requests SET status='submission_pending',hash=$2,raw=$3,updated_at=now() WHERE id=$1 RETURNING *`,
-      [row.id, signed.hash, signed.raw],
-    );
-    return updated;
+    return updateRequest(db, row, { status: 'submission_pending', hash: signed.hash, raw: signed.raw });
   });
-  return deliver(pool, record, chain);
+  return deliver(db, record, chain);
 }
 
 function refreshable(row: RequestRow) {
   return row.status === 'submission_pending' || row.status === 'submitted' || (row.receipt !== null && row.fee_wei === null);
 }
 
-export async function refreshStatus(pool: Pool, row: RequestRow, chain?: ChainAdapter, minimumInterval = 5_000) {
+export async function refreshStatus(db: Database, row: RequestRow, chain?: ChainAdapter, minimumInterval = 5_000) {
   if (!chain?.enabled || !row.hash || !refreshable(row) || recentlyChecked(row, minimumInterval)) return row;
   if (row.status === 'submission_pending') {
     try {
-      return await deliver(pool, row, chain, minimumInterval);
+      return await deliver(db, row, chain, minimumInterval);
     } catch (error) {
       if (!(error instanceof ServiceError)) throw error;
-      return requestById(pool, row.project_id, row.id);
+      return requestById(db, row.project_id, row.id);
     }
   }
-  return inTransaction(pool, async (db) => {
-    const current = await requestById(db, row.project_id, row.id, { lock: true });
+  return withLock(db, `request:${row.id}`, async () => {
+    const current = await requestById(db, row.project_id, row.id);
     if (!current.hash || !refreshable(current) || recentlyChecked(current, minimumInterval)) return current;
     try {
       const found = await chain.status(current.hash);
       if (found && (!current.receipt || found.receipt)) return observe(db, current, found);
       if (!found && current.status === 'submitted' && current.raw) {
-        const { rows: [retry] } = await db.query<RequestRow>(
-          "UPDATE sponsorship_requests SET status='submission_pending',checked_at=now(),updated_at=now() WHERE id=$1 RETURNING *", [current.id],
-        );
-        return retry;
+        return updateRequest(db, current, { status: 'submission_pending', checked_at: new Date() });
       }
     } catch (error) {
       phaseError(error);
     }
-    await db.query('UPDATE sponsorship_requests SET checked_at=now() WHERE id=$1', [current.id]);
+    await requests(db).updateOne({ id: current.id }, { $set: { checked_at: new Date() } });
     return current;
   });
 }
 
-export async function reconcileRequests(pool: Pool, chain: ChainAdapter) {
-  const { rows } = await pool.query<RequestRow>(
-    `SELECT * FROM sponsorship_requests WHERE hash IS NOT NULL
-     AND (checked_at IS NULL OR checked_at < now()-interval '15 seconds')
-     AND (status IN ('submission_pending','submitted') OR (receipt IS NOT NULL AND fee_wei IS NULL))
-     ORDER BY checked_at NULLS FIRST,created_at LIMIT 8`,
-  );
-  for (const row of rows) await refreshStatus(pool, row, chain, 15_000);
+export function pendingRequestsFilter(interval = 15_000): Filter<RequestRow> {
+  return {
+    hash: { $type: 'string' },
+    $and: [
+      { $or: [{ checked_at: null }, { checked_at: { $lt: new Date(Date.now() - interval) } }] },
+      { $or: [{ status: { $in: ['submission_pending', 'submitted'] } }, { receipt: { $type: 'object' }, fee_wei: null }] },
+    ],
+  };
+}
+
+export async function reconcileRequests(db: Database, chain: ChainAdapter) {
+  const rows = await requests(db).find(pendingRequestsFilter()).sort({ checked_at: 1, created_at: 1 }).limit(8).toArray();
+  for (const row of rows) await refreshStatus(db, row, chain, 15_000);
 }

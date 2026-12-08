@@ -2,7 +2,7 @@ import Link from "next/link";
 import { CopyButton } from "@/components/CopyButton";
 import { Badge, External, Notice, PageHeader } from "@/components/ui";
 import type { Project } from "@/lib/api";
-import { docs } from "@/lib/proof";
+import { docs } from "@/lib/docs";
 import { viewHref } from "@/lib/views";
 
 function snippet(projectId?: string) {

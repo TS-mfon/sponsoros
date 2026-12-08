@@ -14,11 +14,9 @@
   "dependencies": {
     "@sponsoros/pharos": "0.1.0",
     "@sponsoros/pharos-wire": "0.1.0",
-    "pg": "^8.16.3",
     "viem": "2.58.10",
-    "zod": "^4.1.12"
+    "zod": "^4.1.12",
+    "mongodb": "7.10.0"
   },
-  "devDependencies": {
-    "@types/pg": "^8.15.5"
-  }
+  "devDependencies": {}
 }

@@ -1,6 +1,6 @@
 # SponsorOS HTTP API
 
-All routes are below `/api/v1`. JSON write requests use `Content-Type: application/json`. Project SDK clients send a project-scoped bearer key. The operator and guided demo use a session cookie and same-origin writes.
+All routes are below `/api/v1`. JSON write requests use `Content-Type: application/json`. Project SDK clients send a project-scoped bearer key. Operators use a session cookie and same-origin writes.
 
 | Method and path | Request or purpose |
 | --- | --- |
@@ -8,8 +8,7 @@ All routes are below `/api/v1`. JSON write requests use `Content-Type: applicati
 | GET `/readiness` | Operator, live and demo capabilities with provisioning gaps. |
 | GET `/session` | Current role. |
 | POST / DELETE `/sessions` | Sign in with `{ "password": "…" }` or clear the session. |
-| POST `/demo` | Open an isolated demo project. |
-| POST `/demo/execute` | Run the fixed live call under the demo policy and project cap. |
+| GET `/reconcile` | Process pending chain observations with the Vercel Cron bearer secret. |
 | GET / POST `/projects` | List projects or create with `name`, optional `description` and `dappUrl`. |
 | GET / PATCH `/projects/{id}` | Read or update project details. Set `archived` to archive a project. |
 | GET / POST `/projects/{id}/policies` | List and create immutable versions using `{ policy }`. |
@@ -18,7 +17,6 @@ All routes are below `/api/v1`. JSON write requests use `Content-Type: applicati
 | POST `/projects/{id}/pause` | Set `{ paused }`. |
 | GET / POST `/projects/{id}/keys` | List key metadata or issue a key with `{ name }`. |
 | DELETE `/projects/{id}/keys/{keyId}` | Revoke a project key. |
-| GET / POST `/projects/{id}/simulations` | List results or run selected `scenarios` with an optional `policy`. |
 | GET `/activity` | Receipt records and totals. Filters include `project`, `wallet`, `contract`, `status`, `from`, `to` and `cursor`. |
 | GET `/projects/{id}/audit` | Project audit records for the session owner. |
 

@@ -8,7 +8,7 @@ const projectId = "proj_demo";
 const endpoint = "https://sponsor.example";
 const to = "0x0000000000000000000000000000000000000100";
 const payer = "0x0000000000000000000000000000000000000200";
-const pending = { id: "req_01", status: "submitted", hash: "0x1234" };
+const pending = { id: "req_01", status: "submitted", hash: "0x" + "12".repeat(32) };
 
 function reply(data: unknown, status = 200) {
   return Response.json(data, { status });
@@ -17,7 +17,7 @@ function reply(data: unknown, status = 200) {
 describe("SponsorKit client", () => {
   const fetcher = vi.fn<typeof fetch>();
   const account = createLocalSigner(generatePrivateKey());
-  const tx = { to, data: "0x" as const, value: "0" };
+  const tx = { to, data: "0x8d285f48" as const, value: "0" };
   const signedFields: NativeTransaction = {
     chainId: 688689,
     nonce: "8",
@@ -26,7 +26,7 @@ describe("SponsorKit client", () => {
     gasLimit: "75000",
     to,
     value: "0",
-    data: "0x",
+    data: tx.data,
     payer,
     payerData: "0x",
   };
@@ -58,8 +58,8 @@ describe("SponsorKit client", () => {
       senderDigest: senderDigest(signedFields),
     })).mockResolvedValueOnce(reply({ request: pending }));
     const client = new SponsorOS(config);
-    await expect(client.sponsor({ account, transaction: tx, idempotencyKey: "demo-1" })).resolves.toEqual(pending);
-    expect(new Headers(fetcher.mock.calls[0]![1]?.headers).get("idempotency-key")).toBe("demo-1");
+    await expect(client.sponsor({ account, transaction: tx, idempotencyKey: "request-1" })).resolves.toEqual(pending);
+    expect(new Headers(fetcher.mock.calls[0]![1]?.headers).get("idempotency-key")).toBe("request-1");
     const [url, init] = fetcher.mock.calls[1]!;
     expect(url).toBe(endpoint + "/api/v1/projects/" + projectId + "/requests/req_01/signature");
     expect(JSON.parse(String(init?.body))).toMatchObject({ signature: { r: expect.stringMatching(/^0x/), s: expect.stringMatching(/^0x/), yParity: expect.any(Number) } });
@@ -101,5 +101,61 @@ describe("SponsorKit client", () => {
       request: { ...pending, status: "confirmed", feePayer: payer, feeWei: "42" },
     }));
     await expect(client.waitForConfirmation("req_01", { intervalMs: 1 })).resolves.toMatchObject({ status: "confirmed", feeWei: "42" });
+  });
+
+  it("reports malformed success responses for eligibility, quota and transaction status", async () => {
+    fetcher.mockResolvedValueOnce(reply({ eligible: "true", code: "ELIGIBLE", message: "Accept" }));
+    fetcher.mockResolvedValueOnce(reply({ source: "onchain", paused: false, limits: {} }));
+    fetcher.mockResolvedValueOnce(reply({ request: { ...pending, status: "made_up" } }));
+    const client = new SponsorOS(config);
+    await expect(client.checkEligibility({ account, transaction: tx })).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(client.getQuota()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    await expect(client.getTransaction(pending.id)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
+  it("validates known transaction and idempotency constraints before opening a request", async () => {
+    const client = new SponsorOS(config);
+    await expect(client.sponsor({ account, transaction: tx, idempotencyKey: "short" })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(client.checkEligibility({ account, transaction: { ...tx, maxFeePerGas: "1", maxPriorityFeePerGas: "2" } }))
+      .rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(client.checkEligibility({ account, transaction: { ...tx, data: "0x" } })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("rejects a malformed envelope or wrong-wallet signature without submitting", async () => {
+    const previous = { request: { id: pending.id, status: "prepared" }, senderDigest: senderDigest(signedFields) };
+    fetcher.mockResolvedValueOnce(reply({ ...previous, transaction: { ...signedFields, data: 7 } }));
+    fetcher.mockResolvedValueOnce(reply({ ...previous, transaction: signedFields }));
+    const client = new SponsorOS(config);
+    await expect(client.sponsor({ account, transaction: tx })).rejects.toMatchObject({ code: "UNEXPECTED_ENVELOPE" });
+    const other = createLocalSigner(generatePrivateKey());
+    await expect(client.sponsor({ account: { address: account.address, signDigest: other.signDigest }, transaction: tx }))
+      .rejects.toMatchObject({ code: "INVALID_SIGNATURE" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers the same reservation and request after transient prepare and submission failures", async () => {
+    fetcher.mockRejectedValueOnce(new Error("connection lost"));
+    fetcher.mockResolvedValueOnce(reply({
+      request: { id: pending.id, status: "prepared" },
+      transaction: signedFields,
+      senderDigest: senderDigest(signedFields),
+    }));
+    fetcher.mockResolvedValueOnce(reply({ error: { code: "BROADCAST_UNCERTAIN", message: "Awaiting relay" } }, 503));
+    fetcher.mockResolvedValueOnce(reply({ request: { ...pending, status: "submission_pending" } }));
+    await expect(new SponsorOS(config).sponsor({ account, transaction: tx, idempotencyKey: "retry-request" }))
+      .resolves.toMatchObject({ id: pending.id, status: "submission_pending" });
+    expect(fetcher.mock.calls.slice(0, 2).map(([, init]) => new Headers(init?.headers).get("idempotency-key")))
+      .toEqual(["retry-request", "retry-request"]);
+    expect(fetcher.mock.calls[3]?.[0]).toBe(endpoint + "/api/v1/projects/" + projectId + "/requests/" + pending.id);
+  });
+
+  it("stops polling at the deadline and rejects invalid timeout options", async () => {
+    const client = new SponsorOS(config);
+    await expect(client.waitForConfirmation(pending.id, { timeoutMs: 0 })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    fetcher.mockImplementationOnce((_, init) => new Promise((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    }));
+    await expect(client.waitForConfirmation(pending.id, { timeoutMs: 20 })).rejects.toMatchObject({ code: "CONFIRMATION_TIMEOUT" });
   });
 });

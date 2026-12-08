@@ -6,8 +6,29 @@ const cookieName = 'sponsoros_session';
 export const operatorOwner = 'operator';
 
 export type Actor =
-  | { role: 'operator' | 'demo'; id: string; ownerKey: string }
+  | { role: 'operator'; id: string; ownerKey: string }
   | { role: 'api'; id: string; projectId: string };
+
+interface SessionRecord {
+  id: string;
+  digest: string;
+  role: 'operator';
+  expires_at: Date;
+}
+
+interface CredentialRecord {
+  id: string;
+  project_id: string;
+  digest: string;
+  revoked_at: Date | null;
+}
+
+interface RateWindow {
+  scope: string;
+  bucket: number;
+  hits: number;
+  expires_at: Date;
+}
 
 export function digest(value: string) {
   return createHash('sha256').update(value).digest('hex');
@@ -28,8 +49,9 @@ export async function readActor(db: Database, request: Request): Promise<Actor |
   if (authorization !== null) {
     const match = /^Bearer (so_[A-Za-z0-9_-]{43})$/.exec(authorization);
     if (match) {
-      const { rows: [row] } = await db.query<{ id: string; project_id: string }>(
-        'SELECT id, project_id FROM api_keys WHERE digest=$1 AND revoked_at IS NULL', [digest(match[1])],
+      const row = await db.collection<CredentialRecord>('api_keys').findOne(
+        { digest: digest(match[1]), revoked_at: null },
+        { projection: { _id: 0, id: 1, project_id: 1 } },
       );
       if (row) return { role: 'api', id: row.id, projectId: row.project_id };
     }
@@ -37,27 +59,30 @@ export async function readActor(db: Database, request: Request): Promise<Actor |
   }
   const token = cookieToken(request);
   if (!token) return null;
-  const { rows: [row] } = await db.query<{ id: string; role: 'operator' | 'demo' }>(
-    'SELECT id, role FROM sessions WHERE digest=$1 AND expires_at > now()', [digest(token)],
+  const row = await db.collection<SessionRecord>('sessions').findOne(
+    { digest: digest(token), expires_at: { $gt: new Date() }, role: 'operator' },
+    { projection: { _id: 0, id: 1, role: 1 } },
   );
-  return row ? { ...row, ownerKey: row.role === 'operator' ? operatorOwner : row.id } : null;
+  return row ? { id: row.id, role: row.role, ownerKey: operatorOwner } : null;
 }
 
 export function sessionCookie(token: string, maxAge: number, secure: boolean) {
   return `${cookieName}=${token}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
-export async function createSession(db: Database, role: 'operator' | 'demo', secure: boolean) {
+export async function createSession(db: Database, role: 'operator', secure: boolean) {
   const id = randomUUID();
   const token = randomBytes(32).toString('base64url');
-  const maxAge = role === 'operator' ? 43_200 : 7_200;
-  await db.query('INSERT INTO sessions(id, digest, role, expires_at) VALUES ($1,$2,$3,now()+$4*interval \'1 second\')', [id, digest(token), role, maxAge]);
+  const maxAge = 43_200;
+  await db.collection<SessionRecord>('sessions').insertOne({
+    id, digest: digest(token), role, expires_at: new Date(Date.now() + maxAge * 1000),
+  });
   return { id, cookie: sessionCookie(token, maxAge, secure) };
 }
 
 export async function clearSession(db: Database, request: Request, secure: boolean) {
   const token = cookieToken(request);
-  if (token) await db.query('DELETE FROM sessions WHERE digest=$1', [digest(token)]);
+  if (token) await db.collection<SessionRecord>('sessions').deleteOne({ digest: digest(token) });
   return sessionCookie('', 0, secure);
 }
 
@@ -68,9 +93,11 @@ export function newApiKey() {
 
 export async function rateLimit(db: Database, scope: string, limit: number, seconds: number) {
   const bucket = Math.floor(Date.now() / (seconds * 1000)) * seconds;
-  const { rows: [{ hits }] } = await db.query<{ hits: number }>(
-    `INSERT INTO rate_windows(scope,bucket,hits) VALUES ($1,$2,1)
-     ON CONFLICT (scope,bucket) DO UPDATE SET hits=LEAST(rate_windows.hits+1,$3) RETURNING hits`, [scope, bucket, limit + 1],
+  const window = await db.collection<RateWindow>('rate_windows').findOneAndUpdate(
+    { scope, bucket },
+    [{ $set: { hits: { $min: [limit + 1, { $add: [{ $ifNull: ['$hits', 0] }, 1] }] }, expires_at: new Date((bucket + seconds) * 1000) } }],
+    { upsert: true, returnDocument: 'after' },
   );
-  if (hits > limit) throw new ServiceError(429, 'RATE_LIMITED', 'The request limit was reached. Try again after the rate window.', { retryAfter: seconds });
+  if (!window) throw new ServiceError(503, 'DATABASE_UNAVAILABLE', 'The request counter is unavailable.');
+  if (window.hits > limit) throw new ServiceError(429, 'RATE_LIMITED', 'The request limit was reached. Try again after the rate window.', { retryAfter: seconds });
 }

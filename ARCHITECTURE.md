@@ -1,6 +1,6 @@
 # SponsorOS architecture
 
-SponsorOS connects a Next.js workspace, PostgreSQL API, TypeScript SDK and Solidity sponsor. The web app and SDK use the same project API. SponsorFlow publishes versions to QuotaGuard, SponsorKit sends native transactions under those versions, and SponsorWatch reconciles included events with receipts and settlement evidence. SponsorSim runs scenarios against isolated policy and usage snapshots.
+SponsorOS connects a Next.js workspace, MongoDB API, TypeScript SDK and Solidity sponsor. The web app and SDK use the same project API. SponsorFlow publishes versions to QuotaGuard, SponsorKit sends native transactions under those versions, and SponsorWatch reconciles included events with receipts and settlement evidence. SponsorSim checks actual calls against the configured Atlantic adapter.
 
 ## Quota and signing path
 
@@ -14,12 +14,12 @@ SponsorOS connects a Next.js workspace, PostgreSQL API, TypeScript SDK and Solid
 
 `/api/v1` serves project management, policy versioning, simulation, quotas, eligibility and sponsorship. The project-scoped client sends `Authorization: Bearer <key>` and `Idempotency-Key` on preparation. The SDK starts with `POST /projects/{id}/eligibility`, `GET /projects/{id}/quotas`, `POST /projects/{id}/requests`, `POST /projects/{id}/requests/{requestId}/signature` and `GET /projects/{id}/requests/{requestId}`. JSON encodes monetary and gas integer fields as decimal strings. Errors include machine-readable codes and an HTTP status.
 
-Projects have immutable policy versions and an active version pointer. A shared policy representation includes `enabled`, a wallet allowlist, target and selector pairs, per-wallet and per-project daily and weekly counts, daily and weekly budgets, maximum gas and maximum fee per gas. PostgreSQL protects project access, idempotency, session and API key lifecycle, audit history, simulations and transaction records. On-chain state is authoritative for live allowance. An archived project retains its read history and rejects new work.
+Projects have immutable policy versions and an active version pointer. A shared policy representation includes `enabled`, a wallet allowlist, target and selector pairs, per-wallet and per-project daily and weekly counts, daily and weekly budgets, maximum gas and maximum fee per gas. MongoDB persists project access, idempotency, sessions, API keys, audit history and transaction records. On-chain state is authoritative for live allowance. An archived project retains its read history and rejects new work.
 
-The app uses operator cookie sessions. SDK keys are scoped to a project and stored as digests, with plaintext displayed at creation. State-changing cookie routes require the application's origin. The anonymous demo uses a short-lived cookie and per-session projects. Its live transaction has a fixed destination and approved call, an activated server-owned sender, and a dedicated quota on an operator-configured project. The public interface can run simulations at any time and discloses the state of live funding and provisioning.
+The app uses operator cookie sessions. SDK keys are scoped to a project and stored as digests, with plaintext returned at creation. State-changing cookie routes require the application's origin. Project integrations use their own sender signers.
 
 ## Delivery and verification
 
-Use Node 26, npm workspaces, Next.js App Router, TypeScript, Tailwind, Recharts, PostgreSQL, viem primitives and Foundry. The local runner starts PostgreSQL automatically when given no external database URL. Deploy the same web service with managed PostgreSQL on Render, along with environment-only deployment credentials. Keep GitHub operations scoped to the credential file specified by the owner.
+The web app and API run on Vercel with Node 26 and MongoDB Atlas. The database coordinates chain writes across invocations. A scheduled job reconciles pending requests, along with demand-driven checks in the app and CLI. Tests use isolated MongoDB fixtures. GitHub publication uses the owner's TS-mfon CLI profile.
 
 Test through public SDK methods, HTTP routes, public contract methods and browser workflows. Validate the native codec against the protocol vector and confirmed Atlantic fixtures. Use local contract tests for wallet, project, global and racing reservations. Run the dedicated Atlantic A/B/C proof after provisioning the test wallets and pool. The test report links coverage results to source, tests and evidence.

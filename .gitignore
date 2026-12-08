@@ -19,3 +19,5 @@ contracts/broadcast/
 evidence/private/
 .DS_Store
 /apps/web/AGENTS.md
+.vercel
+.env*

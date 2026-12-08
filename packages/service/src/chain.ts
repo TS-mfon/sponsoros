@@ -71,8 +71,6 @@ export interface ChainObservation {
 
 export interface ChainAdapter {
   readonly enabled: boolean;
-  readonly demoProjectId?: string;
-  readonly demoTransaction?: Transaction;
   readonly blockers?: string[];
   publish(input: ProjectPolicy): Promise<{ hash: Hex }>;
   setPaused(input: { projectId: string; paused: boolean }): Promise<{ hash: Hex }>;
@@ -86,7 +84,6 @@ export interface ChainAdapter {
   assemble(input: { transaction: NativeTransaction; signature: SenderSignature; sender: Address }): Promise<{ hash: Hex; raw: Hex }>;
   broadcast(input: { hash: Hex; raw: Hex }): Promise<void>;
   status(hash: Hex): Promise<ChainObservation | null>;
-  demoSign?(input: { senderDigest: Hex }): Promise<SenderSignature>;
 }
 
 export class ServiceError extends Error {
