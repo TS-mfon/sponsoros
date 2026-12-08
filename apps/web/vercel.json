@@ -1,5 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["iad1"],
-  "crons": [{ "path": "/api/v1/reconcile", "schedule": "0 4 * * *" }]
+  "crons": [
+    { "path": "/api/v1/reconcile", "schedule": "0 4 * * *" },
+    { "path": "/api/v1/publish-policies", "schedule": "0 5 * * *" }
+  ]
 }

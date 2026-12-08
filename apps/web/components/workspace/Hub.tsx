@@ -1,11 +1,11 @@
 "use client";
 
-import { FolderPlus, KeyRound } from "lucide-react";
+import { Archive, ArrowRight, FolderClosed, FolderPlus, KeyRound, Radar, RotateCcw, Settings2, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CopyButton } from "@/components/CopyButton";
 import { Badge, DefinitionList, EmptyState, External, Loading, Notice, PageHeader } from "@/components/ui";
-import { apiRequest, projectPath, type AccessKey, type Project } from "@/lib/api";
+import { apiRequest, projectPath, type AccessKey, type PolicyVersion, type Project } from "@/lib/api";
 import { datetime, errorMessage, externalUrl } from "@/lib/format";
 import { useResource } from "@/lib/use-resource";
 import { viewHref } from "@/lib/views";
@@ -44,8 +44,8 @@ function ProjectForm({ project, onSave, onCancel }: { project?: Project; onSave:
 
   return (
     <form className="panel stack form-panel" onSubmit={save}>
-      <div className="section-heading"><h2>{project ? "Project settings" : "Create a project"}</h2></div>
-      <label className="field"><span>Project name</span><input name="name" required maxLength={80} defaultValue={project?.name} /></label>
+      <div className="section-heading"><h2 className="inline-title">{project ? <Settings2 size={19} aria-hidden="true" /> : <FolderPlus size={19} aria-hidden="true" />}{project ? "Project settings" : "Create a project"}</h2></div>
+      <label className="field"><span>Project name</span><input name="name" required maxLength={80} defaultValue={project?.name} autoFocus={Boolean(onCancel)} /></label>
       <label className="field"><span>Description <small>Optional</small></span><textarea name="description" maxLength={500} rows={3} defaultValue={project?.description ?? ""} /></label>
       <label className="field"><span>App URL <small>Optional</small></span><input name="dappUrl" type="url" maxLength={512} defaultValue={project?.dappUrl ?? ""} placeholder="https://example.com" /></label>
       {message ? <Notice tone={message.error ? "negative" : "positive"}>{message.text}</Notice> : null}
@@ -58,12 +58,17 @@ function ProjectForm({ project, onSave, onCancel }: { project?: Project; onSave:
 }
 
 function AccessKeys({ project }: { project: Project }) {
+  const section = useRef<HTMLElement>(null);
   const url = projectPath(project.id) + "/keys";
   const resource = useResource<{ keys: AccessKey[] }>(url);
   const [secret, setSecret] = useState("");
   const [message, setMessage] = useState<{ text: string; error?: boolean }>();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<string>();
+
+  useEffect(() => {
+    if (window.location.hash === "#api-keys") section.current?.scrollIntoView();
+  }, []);
 
   async function createKey(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -99,12 +104,12 @@ function AccessKeys({ project }: { project: Project }) {
   }
 
   return (
-    <section className="panel stack">
-      <div className="section-heading"><div><h2>API keys</h2><p className="muted">Project keys authenticate SDK requests. Keep them in server-side code.</p></div><KeyRound size={20} aria-hidden="true" /></div>
+    <section className="panel stack" id="api-keys" ref={section}>
+      <div className="section-heading"><div><h2 className="inline-title"><KeyRound size={19} aria-hidden="true" />API keys</h2><p className="muted">Project keys authenticate SDK requests. Keep them in server-side code.</p></div></div>
       {project.archived ? null : (
         <form className="inline-form" onSubmit={createKey}>
           <label className="field"><span>Key name</span><input name="name" maxLength={80} placeholder="Server integration" required /></label>
-          <button className="button button-primary" disabled={busy}>{busy ? "Working…" : "Create API key"}</button>
+          <button className="button button-primary" disabled={busy}><KeyRound size={16} aria-hidden="true" />{busy ? "Working…" : "Create API key"}</button>
         </form>
       )}
       {secret ? (
@@ -152,7 +157,7 @@ function ArchiveProject({ project, onSave }: { project: Project; onSave: HubProp
 
   return (
     <section className="panel stack">
-      <div className="section-heading"><div><h2>{project.archived ? "Restore project" : "Archive project"}</h2><p className="muted">{project.archived ? "Restore project access and policy editing." : "Archiving stops new sponsorship requests and preserves transaction history."}</p></div></div>
+      <div className="section-heading"><div><h2 className="inline-title">{project.archived ? <RotateCcw size={19} aria-hidden="true" /> : <Archive size={19} aria-hidden="true" />}{project.archived ? "Restore project" : "Archive project"}</h2><p className="muted">{project.archived ? "Restore project access and policy editing." : "Archiving stops new sponsorship requests and preserves transaction history."}</p></div></div>
       {error ? <Notice tone="negative">{error}</Notice> : null}
       <div className="button-row">
         {confirm ? (
@@ -166,9 +171,54 @@ function ArchiveProject({ project, onSave }: { project: Project; onSave: HubProp
   );
 }
 
+function ProjectDetails({ project }: { project: Project }) {
+  const appUrl = externalUrl(project.dappUrl);
+  const versions = useResource<{ policies: PolicyVersion[] }>(projectPath(project.id) + "/policies");
+  const latest = versions.data?.policies[0]?.version;
+  const draft = latest && latest > (project.activeVersion ?? 0) ? latest : undefined;
+  const pending = project.pendingPolicyVersion;
+  const pendingCopy = pending ? `Version ${pending} is queued for publication.` : "";
+  const draftCopy = draft ? `Draft version ${draft} is saved for editing and testing.` : "Create a draft in SponsorFlow to configure and test your policy.";
+  const showPolicyState = pending || draft || project.activeVersion === null;
+
+  return (
+    <section className="panel panel-accent stack">
+      <div className="section-heading">
+        <div>
+          <h2 className="inline-title"><FolderClosed size={19} aria-hidden="true" />Project details</h2>
+          <p className="muted breakable">{project.name}</p>
+        </div>
+        {project.archived || project.paused ? <Badge tone="notice">{project.archived ? "Archived" : "Paused"}</Badge> : null}
+      </div>
+      <DefinitionList entries={[
+        { name: "Project ID", value: <span className="mono breakable">{project.id}</span> },
+        { name: "Published policy", value: project.activeVersion ? `Version ${project.activeVersion}` : "No published policy" },
+        { name: "Created", value: datetime(project.createdAt) },
+        { name: "App URL", value: appUrl ? <External href={appUrl}>Open app</External> : "—" },
+      ]} />
+      {showPolicyState ? (
+        <div className="project-policy-summary">
+          <SlidersHorizontal size={18} aria-hidden="true" />
+          <div>
+            <strong>{pending ? "Publication queued" : draft ? "Policy draft saved" : "Policy setup"}</strong>
+            {versions.loading && !pending ? <Loading>Checking policy drafts</Loading> : null}
+            {versions.error && !pending ? <p className="muted">Policy drafts are unavailable. <button className="text-link" onClick={versions.refresh} type="button">Retry</button></p> : null}
+            {pending || versions.data ? <p className="muted">{pending ? pendingCopy : draftCopy} The published policy appears here after confirmation on Atlantic.</p> : null}
+          </div>
+        </div>
+      ) : null}
+      <div className="button-row">
+        <Link className="button button-soft button-small" href={viewHref("flow", project.id)}><SlidersHorizontal size={15} aria-hidden="true" />Open SponsorFlow</Link>
+        <Link className="button button-small" href="#api-keys"><KeyRound size={15} aria-hidden="true" />Manage API keys</Link>
+        <Link className="button button-small" href={viewHref("watch", project.id)}><Radar size={15} aria-hidden="true" />View project activity</Link>
+        <CopyButton value={project.id} label="Copy project ID" />
+      </div>
+    </section>
+  );
+}
+
 export function Hub({ project, projects, onSave, onSelect }: HubProps) {
   const [creating, setCreating] = useState(false);
-  const appUrl = externalUrl(project?.dappUrl ?? null);
 
   function created(next?: Project) {
     setCreating(false);
@@ -185,8 +235,11 @@ export function Hub({ project, projects, onSave, onSelect }: HubProps) {
           <div className="section-heading"><h2>Projects</h2><Badge>{projects.length}</Badge></div>
           <ul className="record-list">{projects.map((item) => (
             <li key={item.id}>
-              <div><strong>{item.name}</strong><p className="muted small">{item.description || "Created " + datetime(item.createdAt)}</p></div>
-              {item.id === project?.id ? <Badge tone="positive">Selected</Badge> : <button className="button button-small" type="button" onClick={() => onSelect(item.id)}>Open project</button>}
+              <div className="hub-project-row">
+                <span className="icon-tile"><FolderClosed size={17} aria-hidden="true" /></span>
+                <div><strong>{item.name}</strong><p className="muted small">{item.description || "Created " + datetime(item.createdAt)}</p></div>
+              </div>
+              {item.id === project?.id ? <Badge tone="positive">Selected</Badge> : <button className="button button-small" type="button" onClick={() => onSelect(item.id)}>Open project <ArrowRight size={14} aria-hidden="true" /></button>}
             </li>
           ))}</ul>
         </section>
@@ -194,20 +247,7 @@ export function Hub({ project, projects, onSave, onSelect }: HubProps) {
       {creating || !project ? <ProjectForm onSave={created} onCancel={project ? () => setCreating(false) : undefined} /> : null}
       {project && !creating ? (
         <>
-          <section className="panel stack">
-            <div className="section-heading"><h2>Project details</h2><Badge tone={project.archived || project.paused ? "notice" : "neutral"}>{project.archived ? "Archived" : project.paused ? "Paused" : "Open"}</Badge></div>
-            <DefinitionList entries={[
-              { name: "Project ID", value: <span className="mono breakable">{project.id}</span> },
-              { name: "Active policy", value: project.activeVersion ? "Version " + project.activeVersion : "None" },
-              { name: "Created", value: datetime(project.createdAt) },
-              { name: "App URL", value: appUrl ? <External href={appUrl}>Open app</External> : "—" },
-            ]} />
-            <div className="button-row">
-              <CopyButton value={project.id} label="Copy project ID" />
-              <Link className="button button-small" href={viewHref("flow", project.id)}>Manage project budgets</Link>
-              <Link className="button button-small" href={viewHref("watch", project.id)}>View project activity</Link>
-            </div>
-          </section>
+          <ProjectDetails project={project} />
           {!project.archived ? <ProjectForm key={project.id} project={project} onSave={onSave} /> : null}
           <AccessKeys project={project} />
           <ArchiveProject project={project} onSave={onSave} />

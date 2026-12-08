@@ -96,6 +96,7 @@ describe('SponsorOS account CLI', () => {
     const transaction = { ...seedTransaction, sender: account.address };
     const chain = {
       enabled: true,
+      checkFunding: vi.fn(async () => ({ projectPaused: false })),
       publish: vi.fn(async () => ({ hash })),
       setPaused: vi.fn(async () => ({ hash })),
       preflight: vi.fn(async () => ({ eligible: true, code: 'ELIGIBLE', message: 'Eligible.' })),

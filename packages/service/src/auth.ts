@@ -47,10 +47,10 @@ function cookieToken(request: Request) {
 export async function readActor(db: Database, request: Request): Promise<Actor | null> {
   const authorization = request.headers.get('authorization');
   if (authorization !== null) {
-    const match = /^Bearer (so_[A-Za-z0-9_-]{43})$/.exec(authorization);
-    if (match) {
+    const token = /^Bearer (so_[A-Za-z0-9_-]{43})$/.exec(authorization)?.[1];
+    if (token) {
       const row = await db.collection<CredentialRecord>('api_keys').findOne(
-        { digest: digest(match[1]), revoked_at: null },
+        { digest: digest(token), revoked_at: null },
         { projection: { _id: 0, id: 1, project_id: 1 } },
       );
       if (row) return { role: 'api', id: row.id, projectId: row.project_id };

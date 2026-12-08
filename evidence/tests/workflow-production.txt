@@ -1,0 +1,22 @@
+Vercel production ready and promoted: dpl_33XvjaGgJ71XVYF7nqxiEF7DsaVw
+
+Hosted version 1 publication is queued; no activation hash or active version exists.
+Installed hosted SDK passed project, policy, draft acceptance and rejection, live preflight, quota and structured request error checks.
+Hosted MCP returned the expected result for all seven tools.
+
+> @sponsoros/web@0.1.0 test:e2e
+> playwright test --retries=1
+
+
+Running 6 tests using 1 worker
+
+(node:97584) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 tests/workspace.spec.ts:39:1 › opens the real workspace from the full-screen sponsorship hero (5.1s)
+  ✓  2 tests/workspace.spec.ts:60:1 › creates private workspaces and restores the original workspace after signing in again (26.1s)
+  ✓  3 tests/workspace.spec.ts:102:1 › creates a real project, saves a policy and checks a transaction (23.0s)
+  ✓  4 tests/workspace.spec.ts:148:1 › serves the installable SDK from the integration guide (3.1s)
+  ✓  5 tests/workspace.spec.ts:166:1 › issues and revokes a scoped key in a persisted project (10.8s)
+  ✓  6 tests/workspace.spec.ts:195:1 › keeps the blue hero and SDK guide usable on a reduced-motion phone (3.5s)
+
+  6 passed (1.2m)

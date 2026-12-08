@@ -1,11 +1,11 @@
 import {
   createPublicClient, createWalletClient, defineChain, encodeFunctionData, ExecutionRevertedError,
-  BaseError, http, keccak256, parseAbiItem, zeroAddress,
+  BaseError, http, keccak256, parseAbiItem, WaitForTransactionReceiptTimeoutError, zeroAddress,
 } from 'viem';
 import type { Address, Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { decodeSignedTransaction, encodeSignedTransaction, recoverSender, senderDigest, transactionHash } from '@sponsoros/pharos-wire';
-import type { NativeTransaction, SenderSignature, ChainAdapter, ProjectPolicy, PreflightResult, QuotaSnapshot } from './chain.js';
+import type { NativeTransaction, SenderSignature, ChainAdapter, PolicyPublicationInput, ProjectPolicy, PreflightResult, QuotaSnapshot } from './chain.js';
 import { ServiceError } from './chain.js';
 import { evaluatePolicy, policyLimits, type Transaction } from './policy.js';
 import { parseAddress, parseDedicatedRpc, parsePrivateKey, parseProvisioning, readField } from './provisioning.js';
@@ -116,6 +116,12 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
     return { locked, maxFee, withdrawal, minimumLockedBalance };
   }
 
+  function requireFundedPool(pool: Awaited<ReturnType<typeof vault>>) {
+    if (pool.locked === 0n || pool.locked < pool.minimumLockedBalance || (pool.withdrawal ?? 0n) > 0n) {
+      throw new ServiceError(422, 'POOL_UNAVAILABLE', 'The sponsor vault is below its funding requirement or has a pending withdrawal.');
+    }
+  }
+
   async function checkActivation(sender: Address) {
     const { field, ...binding } = provisioning.activation;
     const active = readField(await client.readContract({ ...binding, args: [sender] }), field);
@@ -135,9 +141,7 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
       client.getBlock({ blockTag: 'latest' }), vault(sponsor),
       client.getTransactionCount({ address: transaction.sender, blockTag: 'pending' }), client.getGasPrice(),
     ]);
-    if (pool.locked < pool.minimumLockedBalance || (pool.withdrawal ?? 0n) > 0n) {
-      throw new ServiceError(422, 'POOL_UNAVAILABLE', 'The sponsor vault is below its funding requirement or has a pending withdrawal.');
-    }
+    requireFundedPool(pool);
     let appGas: bigint;
     try {
       appGas = await client.estimateGas({ account: transaction.sender, to: transaction.to, data: transaction.data, value: 0n });
@@ -177,18 +181,15 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
     return next;
   }
 
-  async function write(signer: typeof issuer, name: string, args: readonly unknown[]) {
+  async function write(signer: typeof issuer, name: string, args: readonly unknown[], timeout = 45_000) {
     await assertAtlantic();
     const hash = await signer.writeContract({ address: sponsor, abi: guardAbi, functionName: name, args });
-    const receipt = await client.waitForTransactionReceipt({ hash, confirmations: 3, timeout: 45_000 });
+    const receipt = await client.waitForTransactionReceipt({ hash, confirmations: 3, timeout });
     if (receipt.status !== 'success') throw new ServiceError(409, 'SPONSOR_WRITE_REVERTED', 'The confirmed on-chain policy or reservation write reverted.', { hash });
     return { hash };
   }
 
-  async function publishPolicy(key: Hex, version: bigint, args: readonly unknown[]) {
-    const current = await callGuard('policy', [key]) as { version: bigint };
-    if (current.version < version) return write(operator, 'publishPolicy', args);
-    if (current.version > version) throw new ServiceError(409, 'POLICY_SUPERSEDED', 'A newer version is already active on-chain.');
+  async function recoverPublication(key: Hex, version: bigint) {
     const head = await client.getBlockNumber({ cacheTime: 0 });
     const [event] = await client.getLogs({
       address: sponsor, event: policyPublished, args: { projectId: key, version },
@@ -197,15 +198,36 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
     if (!event?.transactionHash) {
       throw new ServiceError(503, 'PUBLICATION_EVIDENCE_UNAVAILABLE', 'The version exists on-chain. Recover its publication evidence or activate a new version.');
     }
-    const hash = event.transactionHash;
+    return event.transactionHash;
+  }
+
+  async function confirmPublication(submittedHash: Hex, args: readonly unknown[]) {
+    let receipt;
+    try {
+      receipt = await client.waitForTransactionReceipt({ hash: submittedHash, confirmations: 3, timeout: 15_000 });
+    } catch (error) {
+      if (!(error instanceof WaitForTransactionReceiptTimeoutError)) throw error;
+      throw new ServiceError(503, 'PUBLICATION_PENDING', 'The policy transaction is waiting for Atlantic confirmation.');
+    }
+    if (receipt.status !== 'success') throw new ServiceError(409, 'SPONSOR_WRITE_REVERTED', 'The policy publication reverted.');
+    const hash = receipt.transactionHash;
     const tx = await client.getTransaction({ hash });
     const expected = encodeFunctionData({ abi: guardAbi, functionName: 'publishPolicy', args });
     if (tx.to?.toLowerCase() !== sponsor.toLowerCase() || tx.input.toLowerCase() !== expected.toLowerCase()) {
       throw new ServiceError(409, 'PUBLICATION_MISMATCH', 'The on-chain publication differs from this saved version.');
     }
-    const receipt = await client.waitForTransactionReceipt({ hash, confirmations: 3, timeout: 45_000 });
-    if (receipt.status !== 'success') throw new ServiceError(409, 'SPONSOR_WRITE_REVERTED', 'The policy publication reverted.');
     return { hash };
+  }
+
+  async function publishPolicy(key: Hex, version: bigint, args: readonly unknown[], progress: PolicyPublicationInput) {
+    const current = await callGuard('policy', [key]) as { version: bigint };
+    if (current.version > version) throw new ServiceError(409, 'POLICY_SUPERSEDED', 'A newer version is already active on-chain.');
+    if (progress.submittedHash) return confirmPublication(progress.submittedHash, args);
+    const hash = current.version === version
+      ? await recoverPublication(key, version)
+      : await operator.writeContract({ address: sponsor, abi: guardAbi, functionName: 'publishPolicy', args });
+    await progress.onSubmitted?.(hash);
+    return confirmPublication(hash, args);
   }
 
   async function assertReservation(tx: NativeTransaction, sender: Address) {
@@ -243,6 +265,19 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
 
   return {
     enabled: true,
+    async checkFunding(projectId) {
+      await assertAtlantic();
+      const head = await client.getBlockNumber({ cacheTime: 0 });
+      const snapshotBlock = max(head - 2n, 0n);
+      const [pool, quota] = await Promise.all([
+        vault(sponsor, snapshotBlock), callGuard('quota', [projectKey(projectId), zeroAddress], snapshotBlock) as Promise<OnchainQuota>,
+      ]);
+      requireFundedPool(pool);
+      if (quota.projectLifetimeLimit === 0n) {
+        throw new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Hosted sponsorship needs a confirmed quota for this project.');
+      }
+      return { projectPaused: quota.projectPaused };
+    },
     async publish(next) {
       return schedule(async () => {
         await assertAtlantic();
@@ -256,10 +291,10 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
           dailyBudgetWei: BigInt(policy.dailyBudgetWei), weeklyBudgetWei: BigInt(policy.weeklyBudgetWei),
           maxGas: BigInt(policy.maxGas), maxFeePerGasWei: BigInt(policy.maxFeePerGasWei),
         }, policy.wallets, policy.calls];
-        return publishPolicy(key, version, args);
+        return publishPolicy(key, version, args, next);
       });
     },
-    setPaused: ({ projectId, paused }) => schedule(() => write(operator, 'setProjectPaused', [projectKey(projectId), paused])),
+    setPaused: ({ projectId, paused, confirmationTimeoutMs }) => schedule(() => write(operator, 'setProjectPaused', [projectKey(projectId), paused], confirmationTimeoutMs)),
     async quotas(input) {
       await assertAtlantic();
       const snapshot = await callGuard('quota', [projectKey(input.projectId), input.wallet ?? zeroAddress]) as OnchainQuota;
@@ -340,7 +375,7 @@ function offline(blockers: string[]): ChainAdapter {
     throw new ServiceError(503, 'LIVE_UNAVAILABLE', 'Atlantic sponsorship provisioning is incomplete.');
   };
   return {
-    enabled: false, blockers, publish: unavailable, setPaused: unavailable, reserve: unavailable,
+    enabled: false, blockers, checkFunding: unavailable, publish: unavailable, setPaused: unavailable, reserve: unavailable,
     broadcast: unavailable, assemble: assembleNative,
     preflight: async () => ({ eligible: false, code: 'LIVE_UNAVAILABLE', message: 'Atlantic sponsorship provisioning is incomplete.' }),
     quotas: async ({ policy }) => ({ source: 'unavailable', paused: false, limits: policyLimits(policy), message: blockers.join(' ') }),

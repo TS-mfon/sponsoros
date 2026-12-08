@@ -69,11 +69,17 @@ export interface ChainObservation {
   message?: string;
 }
 
+export interface PolicyPublicationInput extends ProjectPolicy {
+  submittedHash?: Hex;
+  onSubmitted?: (hash: Hex) => Promise<void>;
+}
+
 export interface ChainAdapter {
   readonly enabled: boolean;
   readonly blockers?: string[];
-  publish(input: ProjectPolicy): Promise<{ hash: Hex }>;
-  setPaused(input: { projectId: string; paused: boolean }): Promise<{ hash: Hex }>;
+  checkFunding(projectId: string): Promise<{ projectPaused: boolean }>;
+  publish(input: PolicyPublicationInput): Promise<{ hash: Hex }>;
+  setPaused(input: { projectId: string; paused: boolean; confirmationTimeoutMs?: number }): Promise<{ hash: Hex }>;
   preflight(input: ProjectPolicy & { transaction: Transaction }): Promise<PreflightResult>;
   quotas(input: ProjectPolicy & { wallet?: Address }): Promise<QuotaSnapshot>;
   reserve(input: ProjectPolicy & { requestId: string; transaction: Transaction }): Promise<{

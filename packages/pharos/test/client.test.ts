@@ -150,6 +150,72 @@ describe("SponsorKit client", () => {
     expect(fetcher.mock.calls[3]?.[0]).toBe(endpoint + "/api/v1/projects/" + projectId + "/requests/" + pending.id);
   });
 
+  it("keeps the service's recovery details and generated key after a repeated reservation error", async () => {
+    fetcher.mockImplementation(async () => reply({
+      error: { code: "RESERVATION_PENDING", message: "Awaiting the reservation", details: { reservationHash: pending.hash } },
+    }, 503));
+    const client = new SponsorOS(config);
+    await expect(client.sponsor({ account, transaction: tx })).rejects.toMatchObject({
+      code: "RESERVATION_PENDING", status: 503, details: { reservationHash: pending.hash, idempotencyKey: expect.any(String) },
+    });
+    const keys = fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get("idempotency-key"));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it("reports the same reservation identifiers when the sender declines to sign", async () => {
+    fetcher.mockResolvedValueOnce(reply({
+      request: { id: pending.id, status: "prepared" }, transaction: signedFields, senderDigest: senderDigest(signedFields),
+    }));
+    const refusingSigner = { ...account, signDigest: async () => { throw new Error("Signing refused"); } };
+    const client = new SponsorOS(config);
+    await expect(client.sponsor({ account: refusingSigner, transaction: tx })).rejects.toMatchObject({
+      code: "SIGNING_FAILED", details: { requestId: pending.id, idempotencyKey: expect.any(String) },
+    });
+    const [request] = fetcher.mock.calls;
+    const key = new Headers(request?.[1]?.headers).get("idempotency-key");
+    expect(key).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a reservation after the response body is interrupted", async () => {
+    const brokenBody = new ReadableStream({
+      pull(controller) { controller.error(new TypeError("Incomplete response body")); },
+    });
+    fetcher.mockResolvedValueOnce(new Response(brokenBody, { status: 201 }));
+    fetcher.mockResolvedValueOnce(reply({ request: pending }, 201));
+    const client = new SponsorOS(config);
+    await expect(client.sponsor({ account, transaction: tx, idempotencyKey: "retry-body-1" })).resolves.toEqual(pending);
+    expect(fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get("idempotency-key")))
+      .toEqual(["retry-body-1", "retry-body-1"]);
+  });
+
+  it("recovers a submission after a proxy returns 503 without a JSON body", async () => {
+    fetcher.mockResolvedValueOnce(reply({
+      request: { id: pending.id, status: "prepared" }, transaction: signedFields, senderDigest: senderDigest(signedFields),
+    }));
+    fetcher.mockResolvedValueOnce(new Response("HTTP gateway unavailable", { status: 503 }));
+    fetcher.mockResolvedValueOnce(reply({ request: pending }));
+    const client = new SponsorOS(config);
+    await expect(client.sponsor({ account, transaction: tx })).resolves.toEqual(pending);
+    expect(fetcher.mock.calls[2]?.[0]).toBe(endpoint + "/api/v1/projects/" + projectId + "/requests/" + pending.id);
+  });
+
+  it("preserves status evidence and rejects a record from a different project", async () => {
+    const client = new SponsorOS(config);
+    const confirmed = {
+      ...pending, status: "confirmed", projectId, transaction: { ...tx, sender: account.address },
+      explorerUrl: "https://atlantic.pharosscan.xyz/tx/" + pending.hash,
+      createdAt: "2026-12-08T09:00:00.000Z", updatedAt: "2026-12-08T09:00:01.000Z",
+      submittedAt: "2026-12-08T09:00:00.500Z", confirmedAt: "2026-12-08T09:00:01.000Z", reservationHash: pending.hash,
+      receipt: { type: "0x53" }, feePayer: payer, feeWei: "42", settlement: { chargedWei: "42" },
+    };
+    fetcher.mockResolvedValueOnce(reply({ request: confirmed }));
+    fetcher.mockResolvedValueOnce(reply({ request: { ...confirmed, projectId: "another_project" } }));
+    await expect(client.getTransaction(pending.id)).resolves.toEqual(confirmed);
+    await expect(client.getTransaction(pending.id)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
+
   it("stops polling at the deadline and rejects invalid timeout options", async () => {
     const client = new SponsorOS(config);
     await expect(client.waitForConfirmation(pending.id, { timeoutMs: 0 })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
@@ -157,5 +223,45 @@ describe("SponsorKit client", () => {
       init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
     }));
     await expect(client.waitForConfirmation(pending.id, { timeoutMs: 20 })).rejects.toMatchObject({ code: "CONFIRMATION_TIMEOUT" });
+  });
+
+  it("bounds a stalled transport that ignores AbortSignal", async () => {
+    const client = new SponsorOS({ ...config, requestTimeoutMs: 20 });
+    let complete: ((response: Response) => void) | undefined;
+    fetcher.mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+    const watchdog = setTimeout(() => complete?.(reply({ source: "unavailable", paused: false, limits: null })), 160);
+    try {
+      await expect(client.getQuota()).rejects.toMatchObject({ code: "REQUEST_TIMEOUT" });
+      expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      clearTimeout(watchdog);
+      complete?.(reply({ source: "unavailable", paused: false, limits: null }));
+    }
+  });
+
+  it("bounds the confirmation deadline while a response body is still streaming", async () => {
+    const client = new SponsorOS(config);
+    let complete: (() => void) | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        complete = () => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ request: { ...pending, status: "confirmed" } })));
+          controller.close();
+        };
+      },
+    });
+    fetcher.mockResolvedValueOnce(new Response(body));
+    const finish = () => {
+      const write = complete;
+      complete = undefined;
+      write?.();
+    };
+    const watchdog = setTimeout(finish, 160);
+    try {
+      await expect(client.waitForConfirmation(pending.id, { timeoutMs: 20 })).rejects.toMatchObject({ code: "CONFIRMATION_TIMEOUT" });
+    } finally {
+      clearTimeout(watchdog);
+      finish();
+    }
   });
 });

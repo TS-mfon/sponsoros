@@ -1,5 +1,15 @@
 # SponsorOS test report
 
+## Guided workflow, SDK and MCP release
+
+December 8, 2026. The Vercel production build completed and all six Playwright tests passed against it. Local verification passed 73 TypeScript tests, six wire codec tests and 17 Solidity tests. SDK and service line coverage reached 92.63%. The local Webpack build exited with 137 under memory pressure. The Vercel build supplied the artifact used for browser tests.
+
+The publicly downloaded SDK authenticated against the requested project and read its saved policy. The managed operation queued version 1. The matching draft call returned `ELIGIBLE`, a different selector returned `UNSUPPORTED_FUNCTION`, and live preflight reported `NO_ACTIVE_POLICY`. All seven hosted MCP tools returned the expected responses. The hosted guides and SDK and skill downloads returned HTTP 200. The skill passed its manifest validator.
+
+Atlantic publication and sponsored execution remain pending a funded QuotaGuard deployment, dedicated RPC and verified activation, Registry and settlement configuration. The Atlantic RPC reported zero PHRS for both managed signer addresses. [Production workflow evidence](evidence/tests/workflow-production.txt) · [Local release test output](evidence/tests/workflow-check.txt)
+
+## Public accounts release
+
 December 8, 2026. The production Vercel release uses MongoDB Atlas for public signup, private dashboard sessions and project data.
 
 | Module | Status | Verified behavior |

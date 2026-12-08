@@ -70,7 +70,7 @@ beforeEach(() => {
   mocks.getTransactionCount.mockResolvedValue(2);
   mocks.getGasPrice.mockResolvedValue(1_000_000_000n);
   mocks.estimateGas.mockResolvedValue(31_000n);
-  mocks.waitForTransactionReceipt.mockResolvedValue({ status: 'success' });
+  mocks.waitForTransactionReceipt.mockResolvedValue({ status: 'success', transactionHash: txHash });
   mocks.readContract.mockImplementation(async ({ functionName }) => {
     switch (functionName) {
       case 'fixtureActive': return active;
@@ -88,11 +88,25 @@ beforeEach(() => {
       const request = (args as [Hex, ReservationRequest])[1];
       stored = { ...request, dataHash: keccak256(request.data) };
     }
+    if (functionName === 'publishPolicy') {
+      mocks.getTransaction.mockResolvedValue({
+        to: sponsor, input: encodeFunctionData({ abi: guardAbi, functionName: 'publishPolicy', args }),
+      });
+    }
     return txHash;
   });
 });
 
 describe('Atlantic service adapter', () => {
+  it('checks the vault and project allocation at the same confirmed block', async () => {
+    const chain = atlanticFromEnvironment(config);
+    await expect(chain.checkFunding(project.projectId)).resolves.toEqual({ projectPaused: false });
+    expect(mocks.readContract.mock.calls.map(([input]) => [input.functionName, input.blockNumber]))
+      .toEqual([['fixtureVault', 98n], ['quota', 98n]]);
+    liveQuota = { ...quota, projectLifetimeLimit: 0n };
+    await expect(chain.checkFunding(project.projectId)).rejects.toMatchObject({ code: 'PROJECT_FUNDING_REQUIRED' });
+  });
+
   it('quotes, commits one on-chain reservation, and reconstructs the saved native envelope on retry', async () => {
     const chain = atlanticFromEnvironment(config);
     const input = { ...project, transaction: tx, requestId: 'idempotent' };

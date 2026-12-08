@@ -3,10 +3,11 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Braces, FlaskConical, FolderClosed, House, LogOut, Menu, Radar, Shield, SlidersHorizontal, X } from "lucide-react";
-import { useState } from "react";
+import { ArrowUpRight, Braces, ChevronDown, ChevronRight, CircleUserRound, FlaskConical, FolderClosed, House, LogOut, Menu, Radar, Shield, SlidersHorizontal, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Brand, EmptyState, Loading, Notice } from "@/components/ui";
 import { apiRequest, type Project, type Readiness, type Session } from "@/lib/api";
+import { docs } from "@/lib/docs";
 import { errorMessage } from "@/lib/format";
 import { useResource } from "@/lib/use-resource";
 import { type View, viewHref, views } from "@/lib/views";
@@ -25,6 +26,38 @@ const Kit = dynamic(() => import("./Kit").then((mod) => mod.Kit), { loading: Loa
 const Hub = dynamic(() => import("./Hub").then((mod) => mod.Hub), { loading: LoadingTool });
 
 const icons = { overview: House, flow: SlidersHorizontal, quota: Shield, watch: Radar, sim: FlaskConical, kit: Braces, hub: FolderClosed };
+const navItems = new Map(views.map((item) => [item.id, item]));
+const navGroups: { label?: string; items: View[] }[] = [
+  { items: ["overview"] },
+  { label: "Build", items: ["hub", "flow", "sim", "kit"] },
+  { label: "Operate", items: ["quota", "watch"] },
+];
+
+function WorkspaceNavigation({ view, projectId, signedIn, onNavigate }: { view: View; projectId?: string; signedIn: boolean; onNavigate?: () => void }) {
+  return (
+    <nav className="tool-navigation" aria-label="Workspace tools">
+      {navGroups.map(({ label, items }) => {
+        const visible = items.filter((item) => signedIn || item === "kit");
+        if (!visible.length) return null;
+        return (
+          <div className="tool-group" key={label ?? "overview"}>
+            {label && signedIn ? <p className="tool-group-label">{label}</p> : null}
+            {visible.map((id) => {
+              const item = navItems.get(id)!;
+              const Icon = icons[id];
+              return (
+                <Link className="tool-link" aria-current={view === id ? "page" : undefined} key={id} href={viewHref(id, projectId)} onClick={onNavigate}>
+                  <span className="tool-icon"><Icon size={18} aria-hidden="true" /></span>
+                  <span className="tool-name">{item.name}{"subtitle" in item ? <small>{item.subtitle}</small> : null}</span>
+                </Link>
+              );
+            })}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
 
 export function Workspace({ view }: { view: View | AccessMode }) {
   const router = useRouter();
@@ -38,8 +71,19 @@ export function Workspace({ view }: { view: View | AccessMode }) {
   const requested = search.get("project");
   const project = requested ? items.find((item) => item.id === requested) : items.find((item) => !item.archived) ?? items[0];
   const [menuOpen, setMenuOpen] = useState(false);
+  const drawer = useRef<HTMLDialogElement>(null);
+  const drawerClose = useRef<HTMLButtonElement>(null);
   const [signOutError, setSignOutError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 801px)");
+    const closeOnDesktop = () => {
+      if (desktop.matches) drawer.current?.close();
+    };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, []);
 
   async function signOut() {
     setSignOutError("");
@@ -73,11 +117,23 @@ export function Workspace({ view }: { view: View | AccessMode }) {
     return <AccountAccess key={mode} mode={mode} sessionError={session.error} retry={session.refresh} />;
   }
 
-  const nav = views.find((item) => item.id === view);
+  const activeView: View = view;
+  const nav = navItems.get(activeView);
+
+  function openMenu() {
+    if (!drawer.current || drawer.current.open) return;
+    drawer.current.showModal();
+    drawerClose.current?.focus();
+    setMenuOpen(true);
+  }
+
+  function closeMenu() {
+    drawer.current?.close();
+  }
 
   function projectChanged(id: string) {
-    setMenuOpen(false);
-    router.push(viewHref(view as View, id));
+    closeMenu();
+    router.push(viewHref(activeView, id));
   }
 
   function projectSaved(updated?: Project) {
@@ -123,52 +179,74 @@ export function Workspace({ view }: { view: View | AccessMode }) {
     }
   }
 
+  const sessionActions = (
+    <div className="sidebar-bottom">
+      {account ? (
+        <>
+          <div className="sidebar-account">
+            <span className="icon-tile"><CircleUserRound size={17} aria-hidden="true" /></span>
+            <p title={account.email}>{account.email}</p>
+          </div>
+          <button className="button button-quiet sidebar-signout" type="button" onClick={signOut} disabled={signingOut}><LogOut size={16} aria-hidden="true" />{signingOut ? "Ending session…" : "Sign out"}</button>
+        </>
+      ) : (
+        <>
+          <Link className="button button-primary" href="/workspace/signup">Create account</Link>
+          <Link className="text-link" href="/workspace/login">Sign in</Link>
+        </>
+      )}
+      {signOutError ? <Notice tone="negative">{signOutError}</Notice> : null}
+    </div>
+  );
+
   return (
     <div className="workspace">
-      <aside className={"sidebar" + (menuOpen ? " sidebar-open" : "")} id="workspace-navigation">
+      <aside className="sidebar">
         <div className="sidebar-brand"><Brand /></div>
-        <nav className="tool-navigation" aria-label="Workspace tools">
-          {views.filter((item) => account || item.id === "kit").map((item) => {
-            const Icon = icons[item.id];
-            return (
-              <Link className="tool-link" aria-current={view === item.id ? "page" : undefined} key={item.id} href={viewHref(item.id, project?.id)} onClick={() => setMenuOpen(false)}>
-                <Icon size={18} aria-hidden="true" />
-                <span>{item.name}{"subtitle" in item ? <small>{item.subtitle}</small> : null}</span>
-              </Link>
-            );
-          })}
-        </nav>
-        <div className="sidebar-bottom">
-          {account ? (
-            <>
-              <p className="muted small breakable">{account.email}</p>
-              <button className="button button-quiet" type="button" onClick={signOut} disabled={signingOut}><LogOut size={16} aria-hidden="true" /> {signingOut ? "Ending session…" : "Sign out"}</button>
-            </>
-          ) : (
-            <>
-              <Link className="button button-primary" href="/workspace/signup">Create account</Link>
-              <Link className="text-link" href="/workspace/login">Sign in</Link>
-            </>
-          )}
-          {signOutError ? <Notice tone="negative">{signOutError}</Notice> : null}
-        </div>
+        <WorkspaceNavigation view={view} projectId={project?.id} signedIn={Boolean(account)} />
+        {sessionActions}
       </aside>
+      <dialog
+        ref={drawer}
+        id="workspace-navigation"
+        className="sidebar-drawer"
+        aria-label="Workspace navigation"
+        onClose={() => setMenuOpen(false)}
+        onClick={(event) => { if (event.target === event.currentTarget) closeMenu(); }}
+      >
+        <div className="drawer-surface">
+          <div className="drawer-heading">
+            <Brand />
+            <button className="button button-quiet icon-button" type="button" ref={drawerClose} aria-label="Close workspace navigation" onClick={closeMenu}><X size={20} aria-hidden="true" /></button>
+          </div>
+          {menuOpen ? <WorkspaceNavigation view={view} projectId={project?.id} signedIn={Boolean(account)} onNavigate={closeMenu} /> : null}
+          {menuOpen ? sessionActions : null}
+        </div>
+      </dialog>
       <div className="workspace-body">
         <header className="workspace-topbar">
-          <button className="button icon-button mobile-menu" type="button" aria-label={menuOpen ? "Close workspace navigation" : "Open workspace navigation"} aria-controls="workspace-navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
-            {menuOpen ? <X size={19} aria-hidden="true" /> : <Menu size={19} aria-hidden="true" />}
+          <button className="button button-quiet icon-button mobile-menu" type="button" aria-label="Open workspace navigation" aria-controls="workspace-navigation" aria-expanded={menuOpen} onClick={openMenu}>
+            <Menu size={20} aria-hidden="true" />
           </button>
-          <span className="topbar-title">{nav?.name}</span>
+          <div className="topbar-title">
+            {account ? <span className="topbar-home"><Link href={viewHref("overview", project?.id)}>Workspace</Link><ChevronRight size={14} aria-hidden="true" /></span> : null}
+            <span>{nav?.name}</span>
+          </div>
           <div className="topbar-context">
             {items.length ? (
-              <label className="project-select"><span className="sr-only">Selected project</span>
+              <label className="project-select">
+                <span className="sr-only">Selected project</span>
+                <FolderClosed className="project-select-icon" size={16} aria-hidden="true" />
                 <select onChange={(event) => projectChanged(event.target.value)} value={project?.id ?? ""}>
                   {!project ? <option value="" disabled>Select a project</option> : null}
                   {items.map((item) => <option value={item.id} key={item.id}>{item.name}{item.archived ? " (archived)" : ""}</option>)}
                 </select>
+                <ChevronDown className="project-select-chevron" size={14} aria-hidden="true" />
               </label>
             ) : null}
-            <span className="topbar-network"><span className="network-dot" /> Atlantic</span>
+            <a className="topbar-network" href={docs.network} target="_blank" rel="noopener noreferrer" aria-label="Pharos Atlantic network documentation (opens in a new tab)">
+              <span className="network-dot" /><span>Atlantic</span><ArrowUpRight className="network-link-icon" size={13} aria-hidden="true" />
+            </a>
           </div>
         </header>
         <main className="workspace-content" id="main-content">{content()}</main>

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
 const wallet = "0x0000000000000000000000000000000000000111";
-const target = "0x0000000000000000000000000000000000000222";
+const target = "0xcA11bde05977b3631167028862bE2a173976CA11";
+const selector = "0x42cbb15c";
 
 function newAccount() {
   return { email: `workspace-${randomUUID()}@example.com`, password: randomUUID() };
@@ -106,14 +107,27 @@ test("creates a real project, saves a policy and checks a transaction", async ({
 
   await tools.getByRole("link", { name: "SponsorFlow Policies" }).click();
   await page.getByLabel("Wallet allowlist").fill(wallet);
-  await page.getByLabel(/Contract address/).first().fill(target);
-  await page.getByLabel(/Function selector/).first().fill("0x11223344");
+  await page.getByRole("button", { name: "Use test call", exact: true }).click();
+  await expect(page.getByLabel(/Contract address/).first()).toHaveValue(target);
+  await expect(page.getByLabel(/Function selector/).first()).toHaveValue(selector);
   await page.getByRole("button", { name: "Validate policy" }).click();
   await expect(page.getByText("Policy validation passed.")).toBeVisible();
   await page.getByRole("button", { name: "Save policy version" }).click();
   await expect(page.getByText("Policy version 1 saved.")).toBeVisible();
-  await expect(page.getByText("Activating a policy requires hosted sponsorship for this project.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Activate version" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Publish policy", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Publication requested for version 1" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Publication requested for version 1" })).toBeVisible();
+  await page.getByRole("link", { name: "Preview saved rules" }).click();
+  await page.getByRole("button", { name: "Load saved call" }).click();
+  await expect(page.getByLabel("Sender address")).toHaveValue(wallet);
+  await expect(page.getByLabel("Target contract")).toHaveValue(target.toLowerCase());
+  await expect(page.getByLabel("Call data")).toHaveValue(selector);
+  await page.getByRole("button", { name: "Preview policy", exact: true }).click();
+  await expect(page.getByText("Matches rules", { exact: true })).toBeVisible();
+  await page.getByLabel("Policy to check").selectOption("live");
+  await page.getByRole("button", { name: "Check eligibility", exact: true }).click();
+  await expect(page.getByText("NO_ACTIVE_POLICY", { exact: true })).toBeVisible();
 
   await tools.getByRole("link", { name: "QuotaGuard Usage & limits" }).click();
   await expect(page.getByRole("heading", { name: "QuotaGuard" })).toBeVisible();
@@ -127,17 +141,26 @@ test("creates a real project, saves a policy and checks a transaction", async ({
   await page.getByRole("button", { name: "Confirm resume" }).click();
   await expect(page.getByRole("button", { name: "Pause sponsorship" })).toBeVisible();
 
-  await tools.getByRole("link", { name: "SponsorSim Preflight" }).click();
-  await page.getByLabel("Sender address").fill(wallet);
-  await page.getByLabel("Target contract").fill(target);
-  await page.getByLabel("Call data").fill("0x11223344");
-  const response = page.waitForResponse((value) => new URL(value.url()).pathname.endsWith("/eligibility") && value.request().method() === "POST");
-  await page.getByRole("button", { name: "Check eligibility" }).click();
-  expect((await response).ok()).toBeTruthy();
-  await expect(page.getByText("NO_ACTIVE_POLICY", { exact: true })).toBeVisible();
-
   await tools.getByRole("link", { name: "SponsorWatch Transactions" }).click();
   await expect(page.getByText("No activity for this project")).toBeVisible();
+});
+
+test("serves the installable SDK from the integration guide", async ({ page }) => {
+  await page.goto("/workspace/kit");
+  await expect(page.getByRole("heading", { name: "SponsorKit", exact: true })).toBeVisible();
+  const sdkDownload = page.getByRole("link", { name: "Download SDK", exact: true });
+  await expect(sdkDownload).toHaveAttribute("href", "/downloads/sponsoros-pharos.tgz");
+  const response = await page.request.get("/downloads/sponsoros-pharos.tgz");
+  expect(response.ok()).toBeTruthy();
+  expect((await response.body()).subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
+  await page.getByRole("link", { name: "Full integration guide" }).click();
+  await expect(page.getByRole("heading", { name: "Integrate SponsorKit with your application" })).toBeVisible();
+  await expect(page.getByText("NO_ACTIVE_POLICY", { exact: true }).first()).toBeVisible();
+  await page.getByRole("link", { name: "SponsorOS HTTP API" }).first().click();
+  await expect(page.getByRole("heading", { name: "SponsorOS HTTP API" })).toBeVisible();
+  const skill = await page.request.get("/guides/sponsoros-skill.tgz");
+  expect(skill.ok()).toBeTruthy();
+  expect((await skill.body()).subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
 });
 
 test("issues and revokes a scoped key in a persisted project", async ({ page }) => {

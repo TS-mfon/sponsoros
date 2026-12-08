@@ -1,11 +1,13 @@
 "use client";
 
-import { RefreshCw, Shield } from "lucide-react";
+import { Gauge, RefreshCw, Shield } from "lucide-react";
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Badge, DefinitionList, Loading, Notice, PageHeader } from "@/components/ui";
 import { apiRequest, projectPath, type Project, type Quota } from "@/lib/api";
 import { errorMessage, phrs } from "@/lib/format";
 import { useResource } from "@/lib/use-resource";
+import { viewHref } from "@/lib/views";
 
 const names: Record<string, string> = {
   walletDaily: "Wallet daily requests",
@@ -65,14 +67,14 @@ export function QuotaView({ project, onSave }: { project: Project; onSave: (proj
       <button className="button" type="button" onClick={quota.refresh}><RefreshCw size={16} aria-hidden="true" /> Refresh quota</button>
     </PageHeader>
     <section className="panel stack">
-      <div className="section-heading"><div><h2>Allowance</h2><p className="muted">Daily and weekly windows are measured in UTC.</p></div><Badge tone={data?.source === "onchain" ? "positive" : "notice"}>{data?.source === "onchain" ? "On-chain state" : "Live usage unavailable"}</Badge></div>
+      <div className="section-heading"><div className="workflow-title"><span className="icon-tile"><Gauge size={18} aria-hidden="true" /></span><div><h2>Allowance</h2><p className="muted">Daily and weekly windows are measured in UTC.</p></div></div><Badge tone={data?.source === "onchain" ? "positive" : "notice"}>{data?.source === "onchain" ? "On-chain state" : "Live usage unavailable"}</Badge></div>
       <form className="inline-form" onSubmit={filter}>
         <label className="field"><span>Wallet address <small>Optional</small></span><input name="wallet" className="mono" pattern="0x[0-9A-Fa-f]{40}" placeholder="0x…" spellCheck={false} /></label>
         <button className="button" type="submit">Check allowance</button>
       </form>
       {quota.loading ? <Loading>Loading quota</Loading> : null}
       {quota.error ? <Notice tone="negative">{quota.error}</Notice> : null}
-      {data?.message ? <Notice tone="neutral">{data.message}</Notice> : null}
+      {data?.message ? <Notice tone="neutral">{project.activeVersion ? data.message : "Confirmed usage will appear after a policy is published."} {!project.activeVersion ? <Link className="text-link" href={viewHref("flow", project.id)}>Open SponsorFlow</Link> : null}</Notice> : null}
       {data?.limits ? <DefinitionList entries={quotaRows(data.limits)} /> : null}
     </section>
     {data?.used || data?.remaining || data?.window ? <div className="overview-bottom">

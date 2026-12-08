@@ -16,3 +16,4 @@ coverage
 **/test-results
 evidence/private
 *.tgz
+apps/web/public/guides/

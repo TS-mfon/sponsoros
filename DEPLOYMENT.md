@@ -37,4 +37,6 @@ npm run deploy:atlantic
 npm run verify:atlantic
 ```
 
-5. Publish a policy from SponsorFlow and issue a project API key for each trusted integration. Use SponsorSim to check the actual target, calldata and sender. Run `sponsoros verify --live --project <id> --transaction live-call.json` with your owned accounts, then check the receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)
+5. Use **Publish policy** in SponsorFlow. The deployment checks the vault and confirmed project allocation before signing. The scheduled publication worker can retry queued requests. Use **Check publication** for an immediate retry. After the version is active, use SponsorSim to check the actual target, calldata and sender. Run `sponsoros verify --live --project <id> --transaction live-call.json` with your owned accounts, then check the receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)
+
+Hosted operators can queue a specific version on behalf of a project at `POST /api/v1/publish-policies`. Use the project's delegated bearer key, `CRON_SECRET` in the `X-SponsorOS-Operations-Key` header and a JSON body with the exact `projectId` and `version`. The route records the request for the project and the action appears in its audit history. Keep both credentials in your secret manager.

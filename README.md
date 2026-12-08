@@ -5,17 +5,17 @@ SponsorOS is a Track 2 developer toolkit for native gas sponsorship on Pharos At
 | Module | Workflow |
 | --- | --- |
 | SponsorHub | Register a dApp, scope an API key to its project, and manage its lifecycle. |
-| SponsorFlow | Edit eligible wallets, calls and limits in a form or JSON. Save and activate immutable policy versions. |
+| SponsorFlow | Edit eligible wallets, calls and limits in a form or JSON. Save, preview and request publication of immutable policy versions. |
 | QuotaGuard | Reserve wallet, project and sponsor allowance on-chain. Inspect the remaining capacity and pause sponsorship. |
-| SponsorKit | Pack a TypeScript SDK, preflight the original sender’s call, and submit a native transaction. |
-| SponsorSim | Check actual calls against the project's active policy and Atlantic state. |
+| SponsorKit | Install the hosted SDK, preview saved policies, preflight calls and submit a native transaction. |
+| SponsorSim | Evaluate a saved policy or check live eligibility against the project's active policy and Atlantic state. |
 | SponsorWatch | Filter real service activity and reconcile actual spend from confirmed evidence. |
 
 ## Use SponsorOS
 
 Create an account with your email and a password of at least 12 characters. Your dashboard shows your own projects, policies, API keys and activity. Create a project in SponsorHub, save a policy in SponsorFlow and issue a scoped key for your integration. Live policy activation requires a provisioned Atlantic sponsor for your project. [Create an account](https://sponsoros-lime.vercel.app/workspace/signup)
 
-Install the CLI for project administration, preflight, signing and verification. [CLI instructions](packages/cli/README.md) · [SDK guide](SDK_DOCUMENTATION.md) · [Production walkthrough](DEMO_SCRIPT.md)
+Install the CLI for project administration, preflight, signing and verification. Connect agents with the SponsorOS MCP endpoint and reusable skill. [CLI instructions](packages/cli/README.md) · [SDK guide](SDK_DOCUMENTATION.md) · [MCP guide](MCP.md) · [Agent skill](skills/sponsoros/SKILL.md) · [Production walkthrough](DEMO_SCRIPT.md)
 
 ## Atlantic status
 

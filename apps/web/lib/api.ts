@@ -11,6 +11,8 @@ export interface Project {
   paused: boolean;
   liveSponsorship: boolean;
   activeVersion: number | null;
+  pendingPolicyVersion?: number | null;
+  publicationRequestedAt?: string | null;
   createdAt: string;
 }
 
@@ -41,6 +43,18 @@ export interface PolicyVersion {
   policy: Policy;
   createdAt: string;
   activationHash?: string | null;
+  submissionHash?: string | null;
+}
+
+export interface PolicyPublication {
+  state: "queued" | "active";
+  project: Project;
+}
+
+export interface PolicyPreview {
+  mode: "draft";
+  version: number;
+  eligibility: Eligibility;
 }
 
 export interface RequestRecord {

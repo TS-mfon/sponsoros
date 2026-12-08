@@ -16,6 +16,8 @@ SponsorOS connects a Next.js workspace, MongoDB API, TypeScript SDK and Solidity
 
 Projects have immutable policy versions and an active version pointer. A shared policy representation includes `enabled`, a wallet allowlist, target and selector pairs, per-wallet and per-project daily and weekly counts, daily and weekly budgets, maximum gas and maximum fee per gas. MongoDB persists project access, idempotency, sessions, API keys, audit history and transaction records. On-chain state is authoritative for live allowance. An archived project retains its read history and rejects new work.
 
+An owner can request publication of a saved version from SponsorFlow. The service records the request and checks the managed payer before submitting the policy. If the connection or approved project funding is pending, the owner can preview the saved rules and the scheduled worker can retry publication. The active version advances only after the policy receipt is confirmed. Draft previews reuse the policy evaluator and return a draft result. Live preflight checks the published policy and Atlantic state.
+
 Public signup creates an operator account. Each browser session is bound to its account, and each dashboard query is scoped to that owner's projects. SDK keys are scoped to a project and stored as digests, with plaintext returned at creation. State-changing cookie routes require the application's origin. Project integrations use their own sender signers. The hosted Atlantic signer accepts requests only for projects provisioned to use the managed payer.
 
 ## Delivery and verification

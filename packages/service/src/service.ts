@@ -5,8 +5,8 @@ import { authClientBucket, clearSession, createSession, digest, type Actor, matc
 import { type ChainAdapter, type Hex, ServiceError } from './chain.js';
 import { audit, initializeDatabase, withLock, type Database } from './database.js';
 import { errorResponse, json, noContent, notFound, readBody, sameOrigin } from './http.js';
-import { addressSchema, policySchema, transactionSchema } from './policy.js';
-import { activatePolicy, findProject, insertPolicy, insertProject, listPolicies, listProjects, pauseProject, projectPatch, projectSchema, projectView, policyView, requireProject, requireWritable, updateProject, type ProjectRow } from './projects.js';
+import { addressSchema, evaluatePolicy, policySchema, transactionSchema } from './policy.js';
+import { activatePolicy, cancelPolicyPublication, findPolicy, findProject, insertPolicy, insertProject, listPolicies, listProjects, pauseProject, projectPatch, projectSchema, projectView, policyView, reconcilePublications, requestPolicyPublication, requireProject, requireWritable, updateProject, type ProjectRow } from './projects.js';
 import { acceptSignature, eligibility, preparationView, prepareRequest, quotas, reconcileRequests, refreshStatus, requestById, requestView } from './requests.js';
 
 export interface ServiceOptions {
@@ -23,6 +23,10 @@ const transactionBody = z.object({ transaction: transactionSchema }).strict();
 const hex32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/).transform((value) => value.toLowerCase() as Hex);
 const signatureBody = z.object({ signature: z.object({ r: hex32, s: hex32, yParity: z.union([z.literal(0), z.literal(1)]) }).strict() }).strict();
 const keyBody = z.object({ name: z.string().trim().min(1).max(80) }).strict();
+const policyVersion = z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().int().max(2_147_483_647));
+const managedPublication = z.object({
+  projectId: z.uuid(), version: z.number().int().min(1).max(2_147_483_647),
+}).strict();
 const idempotencyHeader = z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/, 'Send an Idempotency-Key with 8 to 128 characters');
 
 function authenticated(actor: Actor | null): Actor {
@@ -132,6 +136,11 @@ export function createService(options: ServiceOptions) {
   async function policies(request: Request, project: ProjectRow, segments: string[], actor: Actor) {
     const [version, action] = segments;
     if (request.method === 'GET' && !version) return json({ policies: await listPolicies(db, project.id) });
+    if (request.method === 'POST' && version && action === 'preview') {
+      const { transaction } = await readBody(request, transactionBody);
+      const policy = await findPolicy(db, project.id, policyVersion.parse(version));
+      return json({ mode: 'draft', version: policy.version, eligibility: evaluatePolicy(policy.policy, transaction) });
+    }
     const owner = sessionActor(actor);
     if (request.method === 'POST' && version === 'validate' && !action) {
       return json({ valid: true, ...await readBody(request, policyBody) });
@@ -145,8 +154,14 @@ export function createService(options: ServiceOptions) {
       return json({ version: policyView(inserted) }, 201);
     }
     if (request.method === 'POST' && version && action === 'activate') {
-      const selected = z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().int().max(2_147_483_647)).parse(version);
-      return json({ project: await activatePolicy(db, owner.id, project.id, selected, chain) });
+      return json({ project: await activatePolicy(db, owner.id, project.id, policyVersion.parse(version), chain) });
+    }
+    if (request.method === 'POST' && version && action === 'publish') {
+      const publication = await requestPolicyPublication(db, owner.id, project.id, policyVersion.parse(version), chain);
+      return json(publication, publication.state === 'active' ? 200 : 202);
+    }
+    if (request.method === 'DELETE' && version && action === 'publish') {
+      return json({ project: await cancelPolicyPublication(db, owner.id, project.id, policyVersion.parse(version)) });
     }
     return notFound();
   }
@@ -164,6 +179,7 @@ export function createService(options: ServiceOptions) {
     const projectChain = project.live_sponsorship === true ? chain : undefined;
     if (request.method === 'GET' && !action) {
       const record = await requestById(db, project.id, requestId);
+      if (new URL(request.url).searchParams.get('refresh') === 'false') return json({ request: requestView(record) });
       return json({ request: requestView(await refreshStatus(db, record, projectChain)) });
     }
     if (request.method === 'POST' && action === 'signature') {
@@ -225,13 +241,16 @@ export function createService(options: ServiceOptions) {
       if (!url.pathname.startsWith(base)) return notFound();
       const path = url.pathname.slice(base.length);
       if (request.method === 'GET' && path === 'readiness') return json(ready());
-      if (request.method === 'GET' && path === 'reconcile') {
+      if (request.method === 'GET' && (path === 'reconcile' || path === 'publish-policies')) {
         const token = request.headers.get('authorization') ?? '';
         if (!options.reconcileSecret || !matchesPassword(token, 'Bearer ' + options.reconcileSecret)) {
           throw new ServiceError(401, 'AUTHENTICATION_REQUIRED', 'A reconciliation credential is required.');
         }
         await initialize();
-        if (chain?.enabled) await reconcileRequests(db, chain);
+        if (chain?.enabled) {
+          if (path === 'reconcile') await reconcileRequests(db, chain);
+          else await reconcilePublications(db, chain);
+        }
         return json({ status: 'ok', live: Boolean(chain?.enabled) });
       }
       if (request.method === 'GET' && path === 'health') {
@@ -242,6 +261,20 @@ export function createService(options: ServiceOptions) {
           throw new ServiceError(503, 'DATABASE_UNAVAILABLE', 'The database is unavailable.');
         }
         return json({ status: 'ok' });
+      }
+      if (request.method === 'POST' && path === 'publish-policies') {
+        const secret = request.headers.get('x-sponsoros-operations-key') ?? '';
+        if (!options.reconcileSecret || !matchesPassword(secret, options.reconcileSecret)) {
+          throw new ServiceError(401, 'AUTHENTICATION_REQUIRED', 'A managed operations credential is required.');
+        }
+        await initialize();
+        const actor = await readActor(db, request);
+        if (actor?.role !== 'api') throw new ServiceError(403, 'PROJECT_KEY_REQUIRED', 'Use the delegated project key.');
+        await rateLimit(db, `actor.${actor.id}`, 240, 60);
+        const { projectId, version } = await readBody(request, managedPublication);
+        await requireProject(db, projectId, actor);
+        const result = await requestPolicyPublication(db, 'service', projectId, version);
+        return json(result, result.state === 'active' ? 200 : 202);
       }
       await initialize();
       if (request.method === 'POST' && path === 'accounts') return await openSession(request, true);

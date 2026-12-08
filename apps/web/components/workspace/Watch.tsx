@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Filter, Radio, RefreshCw } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Badge, DefinitionList, EmptyState, JsonBlock, Loading, Notice, PageHeader, TxLink } from "@/components/ui";
@@ -112,7 +112,7 @@ export function Watch({ project, projects }: { project: Project; projects: Proje
       <button type="button" className="button" onClick={activity.refresh}><RefreshCw size={16} aria-hidden="true" /> Refresh activity</button>
     </PageHeader>
     <form className="panel stack" onSubmit={filterRecords}>
-      <h2>Filter activity</h2>
+      <div className="workflow-title"><span className="icon-tile"><Filter size={16} aria-hidden="true" /></span><h2>Filter activity</h2></div>
       <div className="field-grid filter-grid">
         <label className="field"><span>Project</span><select name="project" defaultValue={project.id}><option value="">All projects</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label className="field"><span>Wallet</span><input className="mono" name="wallet" pattern="0x[0-9A-Fa-f]{40}" placeholder="0x…" /></label>
@@ -121,7 +121,7 @@ export function Watch({ project, projects }: { project: Project; projects: Proje
         <label className="field"><span>From date (UTC)</span><input type="date" name="from" /></label>
         <label className="field"><span>Through date (UTC)</span><input type="date" name="to" /></label>
       </div>
-      <div><button type="submit" className="button button-primary">Apply filters</button></div>
+      <div><button type="submit" className="button button-primary"><Filter size={15} aria-hidden="true" /> Apply filters</button></div>
     </form>
     {activity.loading ? <Loading>Loading activity</Loading> : null}
     {activity.error ? <Notice tone="negative">{activity.error}</Notice> : null}
@@ -132,13 +132,13 @@ export function Watch({ project, projects }: { project: Project; projects: Proje
         {data.byWallet?.length ? <section className="panel stack"><h2>Spend by wallet</h2><DefinitionList entries={data.byWallet.map((row) => ({ name: shortHex(row.wallet), value: phrs(row.settledSpendWei) }))} /></section> : null}
       </div> : null}
       <section className="panel stack">
-        <div className="section-heading"><h2>Transaction history</h2><Badge>{data.requests.length} on this page</Badge></div>
+        <div className="section-heading"><div className="workflow-title"><span className="icon-tile"><Radio size={16} aria-hidden="true" /></span><h2>Transaction history</h2></div><Badge>{data.requests.length} on this page</Badge></div>
         {data.requests.length ? <div className="request-list">{data.requests.map((row) => <RequestRow key={row.id} record={row} />)}</div> : (
           <EmptyState title="No activity for this project">Once a request is recorded, its status and available evidence appear here.</EmptyState>
         )}
         {pages.length || data.cursor ? <div className="button-row">
-          {pages.length ? <button className="button button-small" type="button" onClick={() => setPages(pages.slice(0, -1))}>Previous</button> : null}
-          {data.cursor ? <button className="button button-small" type="button" onClick={() => setPages([...pages, data.cursor!])}>Next</button> : null}
+          {pages.length ? <button className="button button-small" type="button" onClick={() => setPages(pages.slice(0, -1))}><ArrowLeft size={14} aria-hidden="true" /> Previous</button> : null}
+          {data.cursor ? <button className="button button-small" type="button" onClick={() => setPages([...pages, data.cursor!])}>Next <ArrowRight size={14} aria-hidden="true" /></button> : null}
         </div> : null}
       </section>
     </> : null}

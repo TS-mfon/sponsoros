@@ -2,8 +2,10 @@ import { isAddress, parseSignature } from "viem";
 import type { Address, Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { normalizeTransaction, recoverSender, senderDigest } from "@sponsoros/pharos-wire";
+import { SponsorOSError, invalidResponse, milliseconds, record, recoverable, requestJson, withRequestDetails } from "./transport.js";
 
 export type { Address, Hex } from "viem";
+export { SponsorOSError } from "./transport.js";
 
 export interface NativeTransaction {
   chainId: number;
@@ -48,6 +50,57 @@ export interface Eligibility {
   evidence?: Record<string, unknown>;
 }
 
+export interface Readiness {
+  network: "pharos-atlantic";
+  chainId: 688689;
+  live: boolean;
+  operatorAvailable: boolean;
+  blockers: string[];
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  dappUrl: string | null;
+  archived: boolean;
+  paused: boolean;
+  liveSponsorship: boolean;
+  activeVersion: number | null;
+  createdAt: string;
+  pendingPolicyVersion?: number | null;
+  publicationRequestedAt?: string | null;
+}
+
+export interface Policy {
+  enabled: boolean;
+  allowAnyWallet: boolean;
+  wallets: Address[];
+  calls: { target: Address; selector: Hex }[];
+  walletDailyLimit: number;
+  walletWeeklyLimit: number;
+  projectDailyLimit: number;
+  projectWeeklyLimit: number;
+  dailyBudgetWei: string;
+  weeklyBudgetWei: string;
+  maxGas: string;
+  maxFeePerGasWei: string;
+}
+
+export interface PolicyVersion {
+  version: number;
+  policy: Policy;
+  createdAt: string;
+  activationHash: Hex | null;
+  submissionHash?: Hex | null;
+}
+
+export interface PolicyPreview {
+  mode: "draft";
+  version: number;
+  eligibility: Eligibility;
+}
+
 export interface Quota {
   source: "onchain" | "unavailable";
   paused: boolean;
@@ -67,16 +120,29 @@ export interface Quota {
   message?: string;
 }
 
+export interface SponsorshipIntent extends TransactionRequest {
+  sender: Address;
+  value: string;
+}
+
 export interface SponsorshipRequest {
   id: string;
   status: "preparing" | "prepared" | "submission_pending" | "submitted" | "confirmed" | "reverted" | "rejected" | "failed";
+  projectId?: string;
+  transaction?: SponsorshipIntent;
   hash?: Hex | null;
+  explorerUrl?: string | null;
   feePayer?: Address | null;
   feeWei?: string | null;
   receipt?: Record<string, unknown> | null;
   settlement?: Record<string, unknown> | null;
   code?: string | null;
   message?: string | null;
+  reservationHash?: Hex | null;
+  createdAt?: string;
+  updatedAt?: string;
+  submittedAt?: string | null;
+  confirmedAt?: string | null;
 }
 
 export interface SponsorOSOptions {
@@ -86,27 +152,24 @@ export interface SponsorOSOptions {
   network: "pharos-atlantic";
   sponsorAddress?: Address;
   fetch?: typeof fetch;
+  requestTimeoutMs?: number;
 }
 
-export class SponsorOSError extends Error {
-  constructor(readonly code: string, message: string, readonly status?: number, readonly details?: unknown) {
-    super(message);
-    this.name = "SponsorOSError";
-  }
+interface RequestOptions {
+  payload?: object;
+  idempotencyKey?: string;
+  timeoutMs?: number;
+  publicEndpoint?: boolean;
 }
 
 const chainId = 688689;
 const terminalStatuses = new Set(["confirmed", "reverted", "rejected", "failed"]);
 const requestStatuses = new Set(["preparing", "prepared", "submission_pending", "submitted", ...terminalStatuses]);
-const recoverableCodes = new Set(["NETWORK_ERROR", "REQUEST_TIMEOUT", "RESERVATION_PENDING", "BROADCAST_UNCERTAIN", "LIVE_RPC_UNAVAILABLE"]);
 const maxUint64 = (1n << 64n) - 1n;
 const maxUint256 = (1n << 256n) - 1n;
 const zeroAddress = "0x0000000000000000000000000000000000000000";
 const identifierPattern = /^[a-zA-Z0-9_-]{1,96}$/;
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const atlanticExplorer = "https://atlantic.pharosscan.xyz/tx/";
 
 function decimal(value: unknown, limit = maxUint256): value is string {
   return typeof value === "string" && value.length <= 78 && /^(0|[1-9][0-9]*)$/.test(value) && BigInt(value) <= limit;
@@ -120,23 +183,74 @@ function hash(value: unknown): value is Hex {
   return typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value);
 }
 
-function invalidResponse(field: string): never {
-  throw new SponsorOSError("INVALID_RESPONSE", "The service returned invalid " + field + ".");
+function timestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
-function responseRequest(value: unknown, expectedId?: string): SponsorshipRequest {
+function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function callData(value: unknown): value is Hex {
+  return typeof value === "string" && value.length <= 32_770 && /^0x(?:[0-9a-fA-F]{2}){4,}$/.test(value);
+}
+
+function gasTerms(gasLimit: unknown, maxFeePerGas: unknown, maxPriorityFeePerGas: unknown) {
+  if (gasLimit !== undefined && (!decimal(gasLimit, maxUint64) || BigInt(gasLimit) < 21_000n)) return false;
+  if (maxFeePerGas !== undefined && (!decimal(maxFeePerGas, maxUint64) || BigInt(maxFeePerGas) === 0n)) return false;
+  return maxPriorityFeePerGas === undefined || (decimal(maxPriorityFeePerGas, maxUint64) &&
+    (maxFeePerGas === undefined || BigInt(maxPriorityFeePerGas) <= BigInt(maxFeePerGas)));
+}
+
+function validIntent(value: unknown): value is SponsorshipIntent {
+  return record(value) && address(value.sender) && address(value.to) && callData(value.data) && decimal(value.value) &&
+    gasTerms(value.gasLimit, value.maxFeePerGas, value.maxPriorityFeePerGas);
+}
+
+function validStatusEvidence(value: Record<string, unknown>) {
+  return (value.transaction === undefined || validIntent(value.transaction)) &&
+    (value.explorerUrl == null || (hash(value.hash) && value.explorerUrl === atlanticExplorer + value.hash)) &&
+    (value.reservationHash == null || hash(value.reservationHash)) &&
+    [value.createdAt, value.updatedAt].every((date) => date === undefined || timestamp(date)) &&
+    [value.submittedAt, value.confirmedAt].every((date) => date == null || timestamp(date));
+}
+
+function responseRequest(value: unknown, projectId: string, expectedId?: string): SponsorshipRequest {
   if (!record(value) || typeof value.id !== "string" || !identifierPattern.test(value.id) ||
+      (value.projectId !== undefined && value.projectId !== projectId) ||
       (expectedId !== undefined && expectedId !== value.id) || typeof value.status !== "string" || !requestStatuses.has(value.status) ||
       (value.hash != null && !hash(value.hash)) || (value.feePayer != null && !address(value.feePayer)) ||
       (value.feeWei != null && !decimal(value.feeWei)) || (value.receipt != null && !record(value.receipt)) ||
       (value.settlement != null && !record(value.settlement)) || (value.code != null && typeof value.code !== "string") ||
-      (value.message != null && typeof value.message !== "string")) invalidResponse("sponsorship request data");
+      (value.message != null && typeof value.message !== "string") || !validStatusEvidence(value)) invalidResponse("sponsorship request data");
   return value as unknown as SponsorshipRequest;
 }
 
-function recoverable(error: unknown): error is SponsorOSError {
-  return error instanceof SponsorOSError && (recoverableCodes.has(error.code) ||
-    (error.status !== undefined && [502, 504].includes(error.status)));
+function responseEligibility(value: unknown): Eligibility {
+  if (!record(value) || typeof value.eligible !== "boolean" || typeof value.code !== "string" || typeof value.message !== "string" ||
+      (value.evidence !== undefined && !record(value.evidence))) invalidResponse("eligibility data");
+  return value as unknown as Eligibility;
+}
+
+function versionNumber(value: unknown): value is number {
+  return integer(value, 1, 2_147_483_647);
+}
+
+function validPolicy(value: unknown): value is Policy {
+  return record(value) && typeof value.enabled === "boolean" && typeof value.allowAnyWallet === "boolean" &&
+    Array.isArray(value.wallets) && value.wallets.every(address) &&
+    Array.isArray(value.calls) && value.calls.every((call) => record(call) && address(call.target) &&
+      typeof call.selector === "string" && /^0x[0-9a-f]{8}$/i.test(call.selector)) &&
+    [value.walletDailyLimit, value.walletWeeklyLimit, value.projectDailyLimit, value.projectWeeklyLimit]
+      .every((limit) => integer(limit, 1, 1_000_000_000)) &&
+    decimal(value.dailyBudgetWei) && decimal(value.weeklyBudgetWei) &&
+    decimal(value.maxGas, maxUint64) && decimal(value.maxFeePerGasWei, maxUint64);
+}
+
+function validPolicyVersion(value: unknown): value is PolicyVersion {
+  return record(value) && versionNumber(value.version) && validPolicy(value.policy) &&
+    timestamp(value.createdAt) && (value.activationHash === null || hash(value.activationHash)) &&
+    (value.submissionHash == null || hash(value.submissionHash));
 }
 
 function identifier(value: string, label: string): string {
@@ -161,20 +275,16 @@ function serviceUrl(value: string): string {
   return url.href.replace(/\/$/, "");
 }
 
-function callFor(input: EligibilityInput) {
+function callFor(input: EligibilityInput): SponsorshipIntent {
   const sender = input?.account?.address;
   const { to, data, value = "0", gasLimit, maxFeePerGas, maxPriorityFeePerGas } = input?.transaction ?? {};
-  if (!address(sender) || !address(to) || typeof data !== "string" ||
-      data.length > 32_770 || !/^0x(?:[0-9a-fA-F]{2}){4,}$/.test(data)) {
+  if (!address(sender) || !address(to) || !callData(data)) {
     throw new SponsorOSError("INVALID_ARGUMENT", "Sender, target and call data must be valid.");
   }
-  if (!decimal(value) || (gasLimit !== undefined && (!decimal(gasLimit, maxUint64) || BigInt(gasLimit) < 21_000n)) ||
-      (maxFeePerGas !== undefined && (!decimal(maxFeePerGas, maxUint64) || BigInt(maxFeePerGas) === 0n)) ||
-      (maxPriorityFeePerGas !== undefined && (!decimal(maxPriorityFeePerGas, maxUint64) ||
-        (maxFeePerGas !== undefined && BigInt(maxPriorityFeePerGas) > BigInt(maxFeePerGas))))) {
+  if (!decimal(value) || !gasTerms(gasLimit, maxFeePerGas, maxPriorityFeePerGas)) {
     throw new SponsorOSError("INVALID_ARGUMENT", "Transaction gas and values must be valid unsigned decimal strings.");
   }
-  return { to, data: data as Hex, value, gasLimit, maxFeePerGas, maxPriorityFeePerGas, sender };
+  return { to, data, value, gasLimit, maxFeePerGas, maxPriorityFeePerGas, sender };
 }
 
 function verifiedEnvelope(prepared: Record<string, unknown>, request: ReturnType<typeof callFor>, payer?: Address) {
@@ -199,7 +309,7 @@ function verifiedEnvelope(prepared: Record<string, unknown>, request: ReturnType
 }
 
 export function createLocalSigner(privateKey: Hex): SenderSigner {
-  if (!/^0x[\da-fA-F]{64}$/.test(privateKey)) {
+  if (typeof privateKey !== "string" || !/^0x[\da-fA-F]{64}$/.test(privateKey)) {
     throw new SponsorOSError("INVALID_SIGNER", "A 32-byte hex private key is required.");
   }
   try {
@@ -210,6 +320,24 @@ export function createLocalSigner(privateKey: Hex): SenderSigner {
   }
 }
 
+async function signEnvelope(account: SenderSigner, envelope: ReturnType<typeof verifiedEnvelope>, sender: Address) {
+  let signed: Hex;
+  try {
+    signed = await account.signDigest(envelope.digest);
+  } catch (error) {
+    if (error instanceof SponsorOSError) throw error;
+    throw new SponsorOSError("SIGNING_FAILED", "The sender could not sign the prepared sponsorship request.");
+  }
+  try {
+    const signature = parseSignature(signed);
+    const recovered = await recoverSender(envelope.transaction, signed);
+    if (recovered.toLowerCase() !== sender.toLowerCase()) throw new Error("Wrong signer");
+    return { r: signature.r, s: signature.s, yParity: signature.yParity };
+  } catch {
+    throw new SponsorOSError("INVALID_SIGNATURE", "The signature does not match the sender and native digest.");
+  }
+}
+
 export class SponsorOS {
   readonly network = "pharos-atlantic";
   readonly projectId: string;
@@ -217,27 +345,62 @@ export class SponsorOS {
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
   readonly #sponsorAddress: Address | undefined;
+  readonly #requestTimeoutMs: number;
 
   constructor(options: SponsorOSOptions) {
-    if (options.network !== this.network || typeof options.apiKey !== "string" || !/^[\x21-\x7e]+$/.test(options.apiKey)) {
+    if (options?.network !== this.network || typeof options.apiKey !== "string" || !/^[\x21-\x7e]+$/.test(options.apiKey)) {
       throw new SponsorOSError("INVALID_CONFIGURATION", "Provide a Pharos Atlantic network and a project API key.");
     }
     if (options.sponsorAddress && !address(options.sponsorAddress)) {
       throw new SponsorOSError("INVALID_CONFIGURATION", "The sponsor address is invalid.");
     }
+    const requestTimeoutMs = options.requestTimeoutMs ?? 60_000;
+    if (!milliseconds(requestTimeoutMs)) {
+      throw new SponsorOSError("INVALID_CONFIGURATION", "The request timeout must be a positive millisecond integer.");
+    }
     this.projectId = identifier(options.projectId, "project ID");
-    this.#baseUrl = serviceUrl(options.baseUrl) + "/api/v1/projects/" + this.projectId;
+    this.#baseUrl = serviceUrl(options.baseUrl) + "/api/v1";
     this.#apiKey = options.apiKey;
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#sponsorAddress = options.sponsorAddress;
+    this.#requestTimeoutMs = requestTimeoutMs;
+  }
+
+  async getReadiness(): Promise<Readiness> {
+    const reply = await this.#request("/readiness", { publicEndpoint: true });
+    if (reply.network !== this.network || reply.chainId !== chainId || typeof reply.live !== "boolean" ||
+        typeof reply.operatorAvailable !== "boolean" || !Array.isArray(reply.blockers) ||
+        !reply.blockers.every((blocker) => typeof blocker === "string")) invalidResponse("deployment readiness");
+    return reply as unknown as Readiness;
+  }
+
+  async getProject(): Promise<Project> {
+    const { project } = await this.#request("");
+    if (!record(project) || project.id !== this.projectId || typeof project.name !== "string" ||
+        typeof project.description !== "string" || (project.dappUrl !== null && typeof project.dappUrl !== "string") ||
+        typeof project.archived !== "boolean" || typeof project.paused !== "boolean" || typeof project.liveSponsorship !== "boolean" ||
+        (project.activeVersion !== null && !versionNumber(project.activeVersion)) || !timestamp(project.createdAt) ||
+        (project.pendingPolicyVersion != null && !versionNumber(project.pendingPolicyVersion)) ||
+        (project.publicationRequestedAt != null && !timestamp(project.publicationRequestedAt))) invalidResponse("project data");
+    return project as unknown as Project;
+  }
+
+  async listPolicies(): Promise<PolicyVersion[]> {
+    const { policies } = await this.#request("/policies");
+    if (!Array.isArray(policies) || !policies.every(validPolicyVersion)) invalidResponse("policy versions");
+    return policies;
+  }
+
+  async previewPolicy(version: number, input: EligibilityInput): Promise<PolicyPreview> {
+    if (!versionNumber(version)) throw new SponsorOSError("INVALID_ARGUMENT", "Provide a valid policy version.");
+    const reply = await this.#request("/policies/" + version + "/preview", { payload: { transaction: callFor(input) } });
+    if (reply.mode !== "draft" || reply.version !== version) invalidResponse("policy preview");
+    return { mode: reply.mode, version, eligibility: responseEligibility(reply.eligibility) };
   }
 
   async checkEligibility(input: EligibilityInput): Promise<Eligibility> {
-    const reply = await this.#request("/eligibility", { transaction: callFor(input) });
-    const result = reply.eligibility ?? reply;
-    if (!record(result) || typeof result.eligible !== "boolean" || typeof result.code !== "string" || typeof result.message !== "string" ||
-        (result.evidence !== undefined && !record(result.evidence))) invalidResponse("eligibility data");
-    return result as unknown as Eligibility;
+    const reply = await this.#request("/eligibility", { payload: { transaction: callFor(input) } });
+    return responseEligibility(reply.eligibility ?? reply);
   }
 
   async sponsor(input: SponsorshipInput): Promise<SponsorshipRequest> {
@@ -249,59 +412,52 @@ export class SponsorOS {
     if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
       throw new SponsorOSError("INVALID_ARGUMENT", "An idempotency key must contain 8 to 128 supported header characters.");
     }
-    const prepare = () => this.#request("/requests", { transaction }, idempotencyKey);
-    let prepared: Record<string, unknown>;
+    let requestId: string | undefined;
     try {
-      prepared = await prepare();
+      const prepared = await this.#prepare(transaction, idempotencyKey);
+      const request = responseRequest(prepared.request, this.projectId);
+      requestId = request.id;
+      if (terminalStatuses.has(request.status) || request.status === "submitted" || request.status === "submission_pending") return request;
+      if (request.status === "preparing") throw new SponsorOSError("PREPARATION_PENDING", "Retry sponsorship with the same idempotency key.");
+      const envelope = verifiedEnvelope(prepared, transaction, this.#sponsorAddress);
+      const signature = await signEnvelope(input.account, envelope, transaction.sender);
+      return await this.#submit(request.id, signature);
+    } catch (error) {
+      if (error instanceof SponsorOSError) throw withRequestDetails(error, idempotencyKey, requestId);
+      throw error;
+    }
+  }
+
+  async #prepare(transaction: SponsorshipIntent, idempotencyKey: string) {
+    const prepare = () => this.#request("/requests", { payload: { transaction }, idempotencyKey });
+    try {
+      return await prepare();
     } catch (error) {
       if (!recoverable(error)) throw error;
-      try {
-        prepared = await prepare();
-      } catch (retryError) {
-        if (!recoverable(retryError)) throw retryError;
-        throw new SponsorOSError(retryError.code, retryError.message, retryError.status, { idempotencyKey });
-      }
+      return prepare();
     }
-    const request = responseRequest(prepared.request);
-    if (terminalStatuses.has(request.status) || request.status === "submitted" || request.status === "submission_pending") return request;
-    if (request.status === "preparing") {
-      throw new SponsorOSError("PREPARATION_PENDING", "Retry sponsorship with the same idempotency key.", undefined,
-        { idempotencyKey, requestId: request.id });
-    }
-    const envelope = verifiedEnvelope(prepared, transaction, this.#sponsorAddress);
-    const signed = await input.account.signDigest(envelope.digest);
-    let signature: ReturnType<typeof parseSignature>;
+  }
+
+  async #submit(requestId: string, signature: Awaited<ReturnType<typeof signEnvelope>>) {
+    const submit = async () => responseRequest((await this.#request("/requests/" + requestId + "/signature", {
+      payload: { signature },
+    })).request, this.projectId, requestId);
     try {
-      signature = parseSignature(signed);
-      const recovered = await recoverSender(envelope.transaction, signed);
-      if (recovered.toLowerCase() !== transaction.sender.toLowerCase()) throw new Error("Wrong signer");
-    } catch {
-      throw new SponsorOSError("INVALID_SIGNATURE", "The signature does not match the sender and native digest.");
-    }
-    const submit = () => this.#request("/requests/" + request.id + "/signature", {
-      signature: { r: signature.r, s: signature.s, yParity: signature.yParity },
-    });
-    try {
-      return responseRequest((await submit()).request, request.id);
+      return await submit();
     } catch (error) {
       if (!recoverable(error)) throw error;
-      try {
-        const stored = await this.getTransaction(request.id);
-        return stored.status === "prepared" ? responseRequest((await submit()).request, request.id) : stored;
-      } catch (retryError) {
-        if (!recoverable(retryError)) throw retryError;
-        throw new SponsorOSError(retryError.code, retryError.message, retryError.status, { idempotencyKey, requestId: request.id });
-      }
+      const stored = await this.#getTransaction(requestId);
+      return stored.status === "prepared" ? submit() : stored;
     }
   }
 
   async getTransaction(requestId: string): Promise<SponsorshipRequest> {
-    return this.#getTransaction(requestId);
+    return this.#getTransaction(identifier(requestId, "sponsorship request ID"));
   }
 
   async #getTransaction(requestId: string, timeoutMs?: number): Promise<SponsorshipRequest> {
-    const reply = await this.#request("/requests/" + identifier(requestId, "sponsorship request ID"), undefined, undefined, timeoutMs);
-    return responseRequest(reply.request, requestId);
+    const reply = await this.#request("/requests/" + requestId, { timeoutMs });
+    return responseRequest(reply.request, this.projectId, requestId);
   }
 
   async getQuota(wallet?: Address): Promise<Quota> {
@@ -316,7 +472,7 @@ export class SponsorOS {
     const limitFields = ["walletDaily", "walletWeekly", "projectDaily", "projectWeekly"];
     const weiFields = ["dailyBudgetWei", "weeklyBudgetWei", "maxGas", "maxFeePerGasWei"];
     if ((limits !== null || quota.source === "onchain") && (!record(limits) ||
-      !limitFields.every((key) => typeof limits[key] === "number" && Number.isSafeInteger(limits[key]) && limits[key] >= 0) ||
+      !limitFields.every((key) => integer(limits[key], 0)) ||
       !weiFields.every((key) => decimal(limits[key])))) invalidResponse("quota limits");
     for (const field of [quota.used, quota.remaining, quota.window]) {
       if (field !== undefined && (!record(field) ||
@@ -326,9 +482,10 @@ export class SponsorOS {
   }
 
   async waitForConfirmation(requestId: string, options: { timeoutMs?: number; intervalMs?: number } = {}): Promise<SponsorshipRequest> {
+    identifier(requestId, "sponsorship request ID");
     const timeout = options.timeoutMs ?? 90_000;
     const interval = options.intervalMs ?? 2_000;
-    if (![timeout, interval].every((value) => Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647)) {
+    if (![timeout, interval].every(milliseconds)) {
       throw new SponsorOSError("INVALID_ARGUMENT", "Polling timeouts and intervals must be positive millisecond integers.");
     }
     const deadline = performance.now() + timeout;
@@ -342,42 +499,19 @@ export class SponsorOS {
       const delay = Math.min(interval, deadline - performance.now());
       if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
     }
-    throw new SponsorOSError("CONFIRMATION_TIMEOUT", "The request is still pending. Query its status again using the same ID.");
+    throw new SponsorOSError("CONFIRMATION_TIMEOUT", "The confirmation deadline elapsed. Query status again using the same ID.", undefined, { requestId });
   }
 
-  async #request(path: string, payload?: object, idempotencyKey?: string, timeoutMs = 60_000): Promise<Record<string, unknown>> {
-    const headers: Record<string, string> = { authorization: "Bearer " + this.#apiKey, accept: "application/json" };
+  #request(path: string, { payload, idempotencyKey, timeoutMs, publicEndpoint }: RequestOptions = {}): Promise<Record<string, unknown>> {
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (!publicEndpoint) headers.authorization = "Bearer " + this.#apiKey;
     if (payload) headers["content-type"] = "application/json";
     if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
-    let response: Response;
-    const signal = AbortSignal.timeout(Math.min(60_000, timeoutMs));
-    try {
-      response = await this.#fetch(this.#baseUrl + path, {
-        method: payload ? "POST" : "GET",
-        headers,
-        body: payload ? JSON.stringify(payload) : undefined,
-        redirect: "error",
-        signal,
-      });
-    } catch {
-      if (signal.aborted) throw new SponsorOSError("REQUEST_TIMEOUT", "The sponsorship service did not reply before the request deadline.");
-      throw new SponsorOSError("NETWORK_ERROR", "The sponsorship service could not be reached.");
-    }
-    let reply: unknown;
-    try {
-      reply = await response.json();
-      if (!record(reply)) throw new Error("Invalid body");
-    } catch {
-      if (signal.aborted) throw new SponsorOSError("REQUEST_TIMEOUT", "The sponsorship service did not reply before the request deadline.");
-      throw new SponsorOSError("INVALID_RESPONSE", "Expected a JSON response from the sponsorship service.", response.status);
-    }
-    if (!response.ok || reply.error) {
-      const error = record(reply.error) ? reply.error : {};
-      throw new SponsorOSError(typeof error.code === "string" ? error.code : "REQUEST_FAILED",
-        typeof error.message === "string" ? error.message : "The request failed.", response.status, error.details);
-    }
-    const result = reply.data ?? reply;
-    if (!record(result)) invalidResponse("JSON data");
-    return result;
+    const prefix = publicEndpoint ? "" : "/projects/" + this.projectId;
+    return requestJson(this.#fetch, this.#baseUrl + prefix + path, {
+      method: payload ? "POST" : "GET",
+      headers,
+      body: payload ? JSON.stringify(payload) : undefined,
+    }, Math.min(timeoutMs ?? this.#requestTimeoutMs, this.#requestTimeoutMs));
   }
 }

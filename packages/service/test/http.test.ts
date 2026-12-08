@@ -244,6 +244,126 @@ test('draft settings persist without falsely activating a live policy', async ()
   assert.equal((await send(path + '/simulations', 'GET', undefined, asOperator)).status, 404);
 });
 
+test('previews saved rules with the project SDK key and performs no on-chain work', async () => {
+  const { chain } = chainBehavior();
+  const send = server(chain);
+  const owner = await operator(send);
+  const path = await createProject(send, owner, false);
+  const { secret } = await send(path + '/keys', 'POST', { name: 'Preview SDK' }, owner).then((response) => response.json());
+  const headers = { authorization: 'Bearer ' + secret };
+  const transaction = seedTransaction;
+  const preview = await send(path + '/policies/1/preview', 'POST', { transaction }, headers);
+  assert.equal(preview.status, 200);
+  const result = await preview.json();
+  assert.equal(result.mode, 'draft');
+  assert.equal(result.version, 1);
+  assert.equal(result.eligibility.code, 'ELIGIBLE');
+  const changed = { ...transaction, data: '0x12345678' };
+  const rejected = await send(path + '/policies/1/preview', 'POST', { transaction: changed }, headers);
+  assert.equal((await rejected.json()).eligibility.code, 'UNSUPPORTED_FUNCTION');
+  assert.equal((await send(path + '/policies/2/preview', 'POST', { transaction }, headers)).status, 404);
+  assert.equal((await send(path + '/policies/1/publish', 'POST', undefined, headers)).status, 403);
+  assert.equal(chain.preflight.mock.calls.length, 0);
+  assert.equal(chain.reserve.mock.calls.length, 0);
+  assert.equal(chain.publish.mock.calls.length, 0);
+});
+
+test('queues publication once, supports cancellation, and publishes after hosted funding is ready', async () => {
+  const { chain } = chainBehavior();
+  const checkFunding = vi.fn<ChainAdapter['checkFunding']>(async () => ({ projectPaused: false }));
+  const send = server({ ...chain, checkFunding });
+  const owner = await operator(send);
+  const path = await createProject(send, owner, false);
+  const id = path.split('/').at(-1);
+  const publish = () => send(path + '/policies/1/publish', 'POST', undefined, owner);
+  const queue = async () => {
+    const response = await publish();
+    assert.equal(response.status, 202);
+    const body = await response.json();
+    assert.equal(body.state, 'queued');
+    assert.equal(body.project.pendingPolicyVersion, 1);
+    assert.equal(body.project.activeVersion, null);
+    assert.equal(typeof body.project.publicationRequestedAt, 'string');
+    return body.project;
+  };
+  const first = await queue();
+  assert.equal((await queue()).publicationRequestedAt, first.publicationRequestedAt);
+  const cancelled = await send(path + '/policies/1/publish', 'DELETE', undefined, owner);
+  assert.equal((await cancelled.json()).project.pendingPolicyVersion, null);
+  await queue();
+  assert.equal(chain.publish.mock.calls.length, 0);
+  assert.equal(checkFunding.mock.calls.length, 0);
+
+  await database.db.collection('projects').updateOne({ id }, { $set: { live_sponsorship: true } });
+  checkFunding.mockRejectedValueOnce(new ServiceError(422, 'POOL_UNAVAILABLE', 'The sponsor vault requires funding.'));
+  await queue();
+  assert.equal(chain.publish.mock.calls.length, 0);
+
+  const cron = () => send('/publish-policies', 'GET', undefined, { authorization: 'Bearer ' + reconcileSecret });
+  assert.equal((await cron()).status, 200);
+  const ready = await send(path, 'GET', undefined, owner).then((response) => response.json());
+  assert.equal(ready.project.activeVersion, 1);
+  assert.equal(ready.project.pendingPolicyVersion, null);
+  const history = await send(path + '/policies', 'GET', undefined, owner).then((response) => response.json());
+  assert.equal(history.policies[0].activationHash, operatorTx);
+  assert.equal((await publish()).status, 200);
+  assert.equal((await cron()).status, 200);
+  assert.equal(chain.publish.mock.calls.length, 1);
+});
+
+test('keeps submitted publication evidence and rejects stale changes to the queue', async () => {
+  const { chain } = chainBehavior();
+  const send = server(chain);
+  const owner = await operator(send);
+  const path = await createProject(send, owner, false);
+  const id = path.split('/').at(-1);
+  const publish = (version: number) => send(path + '/policies/' + version + '/publish', 'POST', undefined, owner);
+  assert.equal((await publish(1)).status, 202);
+  assert.equal((await send(path + '/policies', 'POST', { policy: seedPolicy }, owner)).status, 201);
+  assert.equal((await publish(2)).status, 202);
+  assert.equal((await publish(1)).status, 409);
+  assert.equal((await send(path + '/policies/1/publish', 'DELETE', undefined, owner)).status, 409);
+
+  await database.db.collection('projects').updateOne({ id }, { $set: { live_sponsorship: true } });
+  chain.publish.mockImplementationOnce(async ({ onSubmitted }) => {
+    await onSubmitted?.(operatorTx);
+    throw new ServiceError(503, 'PUBLICATION_PENDING', 'Waiting for confirmation.');
+  });
+  const waiting = await publish(2);
+  assert.equal(waiting.status, 202);
+  assert.equal((await waiting.json()).project.activeVersion, null);
+  const history = await send(path + '/policies', 'GET', undefined, owner).then((response) => response.json());
+  assert.equal(history.policies[0].submissionHash, operatorTx);
+  assert.equal(history.policies[0].activationHash, null);
+  assert.equal((await send(path + '/policies/2/publish', 'DELETE', undefined, owner)).status, 409);
+  const confirmed = await publish(2);
+  assert.equal(confirmed.status, 200);
+  assert.equal((await confirmed.json()).project.activeVersion, 2);
+  assert.equal(chain.publish.mock.calls[1]?.[0].submittedHash, operatorTx);
+});
+
+test('managed publication submission requires both credentials and queues the exact project without signing', async () => {
+  const { chain } = chainBehavior();
+  const send = server(chain);
+  const owner = await operator(send);
+  const path = await createProject(send, owner, false);
+  const anotherPath = await createProject(send, owner, false);
+  const id = path.split('/').at(-1);
+  const { secret } = await send(path + '/keys', 'POST', { name: 'Delegated project' }, owner).then((response) => response.json());
+  await database.db.collection('projects').updateOne({ id }, { $set: { live_sponsorship: true } });
+  const request = { projectId: id, version: 1 };
+  const key = { authorization: 'Bearer ' + secret };
+  const admin = { 'x-sponsoros-operations-key': reconcileSecret };
+  assert.equal((await send('/publish-policies', 'POST', request, key)).status, 401);
+  assert.equal((await send('/publish-policies', 'POST', request, admin)).status, 403);
+  assert.equal((await send('/publish-policies', 'POST', { ...request, projectId: anotherPath.split('/').at(-1) }, { ...admin, ...key })).status, 404);
+  const submitted = await send('/publish-policies', 'POST', request, { ...admin, ...key });
+  assert.equal(submitted.status, 202);
+  assert.equal((await submitted.json()).project.pendingPolicyVersion, 1);
+  assert.equal(chain.checkFunding.mock.calls.length, 0);
+  assert.equal(chain.publish.mock.calls.length, 0);
+});
+
 const payer = '0x0000000000000000000000000000000000000003';
 const hash = ('0x' + 'a'.repeat(64)) as Hex;
 const operatorTx = ('0x' + 'd'.repeat(64)) as Hex;
@@ -253,7 +373,8 @@ function chainBehavior(txHash = hash) {
   let observation: ChainObservation | null = null;
   const chain = {
     enabled: true,
-    publish: vi.fn(async () => ({ hash: operatorTx })),
+    checkFunding: vi.fn(async () => ({ projectPaused: false })),
+    publish: vi.fn<ChainAdapter['publish']>(async () => ({ hash: operatorTx })),
     setPaused: vi.fn<ChainAdapter['setPaused']>(async () => ({ hash: operatorTx })),
     preflight: vi.fn(async () => ({ eligible: true, code: 'ELIGIBLE', message: 'Eligible.' })),
     quotas: vi.fn(async () => ({
@@ -330,6 +451,9 @@ test('request retries reserve once, recover ambiguous delivery, and aggregate on
   assert.equal(stored.hash, hash);
   assert.equal(stored.raw, '0x5300');
   await database.db.collection('sponsorship_requests').updateOne({ id: prepared.id }, { $set: { checked_at: null } });
+  const snapshot = await send(request + '?refresh=false', 'GET', undefined, asOperator).then((response) => response.json());
+  assert.equal(snapshot.request.status, 'submission_pending');
+  assert.equal(chain.broadcast.mock.calls.length, 1);
   assert.equal((await send(request, 'GET', undefined, asOperator).then((response) => response.json())).request.status, 'submitted');
   assert.deepEqual(chain.broadcast.mock.calls, [[{ hash, raw: '0x5300' }], [{ hash, raw: '0x5300' }]]);
 
