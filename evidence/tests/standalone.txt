@@ -1,0 +1,10 @@
+> sponsoros-standalone-example@0.1.0 example
+> node --env-file-if-exists=.env index.mjs --check-service
+
+{
+  "source": "unavailable",
+  "paused": false,
+  "limits": null,
+  "message": "Activate a policy to see its configured limits."
+}
+Packed SponsorKit authenticated against the production build and read the actual project quota status.

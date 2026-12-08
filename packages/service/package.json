@@ -1,0 +1,24 @@
+{
+  "name": "@sponsoros/service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/runtime.ts",
+    "./service": "./src/service.ts"
+  },
+  "scripts": {
+    "test": "vitest run test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@sponsoros/pharos": "0.1.0",
+    "@sponsoros/pharos-wire": "0.1.0",
+    "pg": "^8.16.3",
+    "viem": "2.58.10",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.5"
+  }
+}

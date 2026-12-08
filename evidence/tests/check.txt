@@ -1,0 +1,234 @@
+
+> sponsoros@0.1.0 check
+> npm run typecheck && npm run test:coverage && npm run test:wire && npm run test:contracts && npm run test:browser
+
+
+> sponsoros@0.1.0 typecheck
+> npm run build:packages && npm run typecheck --workspaces --if-present && tsc -p tsconfig.scripts.json
+
+
+> sponsoros@0.1.0 build:packages
+> npm run build -w @sponsoros/pharos-wire && npm run build -w @sponsoros/pharos
+
+
+> @sponsoros/pharos-wire@0.1.0 build
+> tsc -p tsconfig.json
+
+
+> @sponsoros/pharos@0.1.0 build
+> tsc -p tsconfig.json && esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --external:viem --external:viem/* --outfile=dist/index.js
+
+
+  dist/index.js  10.4kb
+
+⚡ Done in 3ms
+
+> @sponsoros/web@0.1.0 typecheck
+> tsc --noEmit
+
+
+> @sponsoros/pharos@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+
+> @sponsoros/pharos-wire@0.1.0 typecheck
+> tsc -p tsconfig.json --noEmit
+
+
+> @sponsoros/service@0.1.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+
+> sponsoros@0.1.0 test:coverage
+> npm run build:packages && vitest run --coverage
+
+
+> sponsoros@0.1.0 build:packages
+> npm run build -w @sponsoros/pharos-wire && npm run build -w @sponsoros/pharos
+
+
+> @sponsoros/pharos-wire@0.1.0 build
+> tsc -p tsconfig.json
+
+
+> @sponsoros/pharos@0.1.0 build
+> tsc -p tsconfig.json && esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --external:viem --external:viem/* --outfile=dist/index.js
+
+
+  dist/index.js  10.4kb
+
+⚡ Done in 4ms
+
+ RUN  v5.1.2 /home/sudodave/sponsoros
+      Coverage enabled with v8
+
+
+ Test Files  5 passed (5)
+      Tests  27 passed (27)
+   Start at  03:38:16
+   Duration  1.85s (import 47%, tests 36%, transform 13%, worker 4%)
+
+ % Coverage report from v8
+------------------|---------|----------|---------|---------|--------------------
+File              | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s
+------------------|---------|----------|---------|---------|--------------------
+All files         |   85.02 |    77.48 |   88.88 |   89.15 |
+ pharos/src       |   88.17 |    78.43 |     100 |   89.28 |
+  index.ts        |   88.17 |    78.43 |     100 |   89.28 | ...180,218,221,231
+ service/src      |   84.74 |    77.38 |      88 |   89.14 |
+  activity.ts     |      84 |    55.55 |   71.42 |   84.44 | 23,31-35,88-89
+  atlantic.ts     |   90.45 |    81.92 |   85.71 |   92.18 | ...361-366,384-386
+  auth.ts         |   97.29 |    84.61 |     100 |     100 | 30,47,60-75
+  guard-abi.ts    |     100 |       50 |     100 |     100 | 105
+  http.ts         |   83.33 |       68 |   85.71 |   84.21 | 19,29,42-43,52,66
+  policy.ts       |   87.69 |       90 |     100 |   95.74 | 43,137
+  projects.ts     |   85.91 |       80 |      90 |   90.32 | ...-80,115,124,130
+  provisioning.ts |      90 |     86.2 |     100 |   92.59 | 39,46
+  requests.ts     |   71.32 |    65.26 |   85.71 |   78.89 | ...233-234,243-264
+  runtime.ts      |       0 |        0 |       0 |       0 | 11-42
+  service.ts      |   84.73 |    79.14 |   96.55 |   91.78 | ...299-306,321,341
+  settlement.ts   |   88.67 |    88.52 |     100 |     100 | ...,30-33,65,71,79
+  simulations.ts  |     100 |     87.5 |     100 |     100 | 34-45,61-64
+------------------|---------|----------|---------|---------|--------------------
+
+=============================== Coverage summary ===============================
+Statements   : 85.02% ( 971/1142 )
+Branches     : 77.48% ( 802/1035 )
+Functions    : 88.88% ( 192/216 )
+Lines        : 89.15% ( 863/968 )
+================================================================================
+
+> sponsoros@0.1.0 test:wire
+> npm run coverage -w @sponsoros/pharos-wire
+
+
+> @sponsoros/pharos-wire@0.1.0 coverage
+> npm run build && node --test --experimental-test-coverage --test-coverage-include='dist/**/*.js' --test-coverage-lines=80 test/*.test.mjs
+
+
+> @sponsoros/pharos-wire@0.1.0 build
+> tsc -p tsconfig.json
+
+✔ reproduces the proposal's raw transaction, signing digest, hash, and sender (39.46689ms)
+✔ binds sender signatures to payer data and the exact target (0.830082ms)
+✔ round-trips an access list and 65-byte wallet signature (0.63174ms)
+✔ validates the native integer widths, payer, signatures and data (0.928891ms)
+✔ re-encodes confirmed Atlantic transaction 0xdf7effa6cf87895f4956df3d1e2605d39351b17a35627bec7c1f48644ca48c3d (3.164887ms)
+✔ re-encodes confirmed Atlantic transaction 0xb5901368b444bd9ef84daf6625571ad92e657330682c7284f3fa440b3ca32fe6 (2.71634ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 339.271276
+ℹ start of coverage report
+ℹ ----------------------------------------------------------
+ℹ file      | line % | branch % | funcs % | uncovered lines
+ℹ ----------------------------------------------------------
+ℹ dist      |        |          |         |
+ℹ  index.js | 100.00 |    94.20 |  100.00 |
+ℹ ----------------------------------------------------------
+ℹ all files | 100.00 |    94.20 |  100.00 |
+ℹ ----------------------------------------------------------
+ℹ end of coverage report
+
+> sponsoros@0.1.0 test:contracts
+> forge test --root contracts
+
+No files changed, compilation skipped
+
+Ran 17 tests for test/QuotaGuard.t.sol:QuotaGuardTest
+[PASS] testApprovedRevertRetainsReservationAndCounterUsesOriginalCaller() (gas: 933018)
+[PASS] testCompetingRequestsAdmitAliceFirst() (gas: 765611)
+[PASS] testCompetingRequestsAdmitBobFirst() (gas: 765631)
+[PASS] testDailyGlobalBudgetAppliesAcrossProjects() (gas: 3498690)
+[PASS] testDailyProjectBudgetBlocksAdditionalExposure() (gas: 558661)
+[PASS] testEmergencyPauseAndLifetimeCeilings() (gas: 1049594)
+[PASS] testIssuancePermissionsAndActiveNonceAcrossProjects() (gas: 819102)
+[PASS] testOpenPolicyIsExplicitAndProjectPauseRequiresOwner() (gas: 519061)
+[PASS] testPolicyRestrictionsAndPreviewLeaveQuotaUntouched() (gas: 285772)
+[PASS] testReservationBindsEveryNativePaymentField() (gas: 540242)
+[PASS] testReservationsExpireAcrossUtcBoundaryAndWeeklyUsagePersists() (gas: 976644)
+[PASS] testUnknownDisabledAndSupersededPoliciesRemainIneligible() (gas: 220633)
+[PASS] testWalletQuotaIsIndependentAndSurvivesPolicyPublication() (gas: 952764)
+[PASS] testWeeklyGlobalBudgetAppliesAcrossProjects() (gas: 3533280)
+[PASS] testWeeklyProjectBudgetSurvivesDailyReset() (gas: 600987)
+[PASS] testWeeklyProjectCountSurvivesDailyReset() (gas: 554424)
+[PASS] testWillPayInterfaceAndDirectAccounting() (gas: 614528)
+Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 3.25ms (10.65ms CPU time)
+
+Ran 1 test suite in 6.11ms (3.25ms CPU time): 17 tests passed, 0 failed, 0 skipped (17 total tests)
+
+> sponsoros@0.1.0 test:browser
+> npm run build && npm run test:e2e -w @sponsoros/web
+
+
+> sponsoros@0.1.0 build
+> npm run build:packages && npm run build -w @sponsoros/web
+
+
+> sponsoros@0.1.0 build:packages
+> npm run build -w @sponsoros/pharos-wire && npm run build -w @sponsoros/pharos
+
+
+> @sponsoros/pharos-wire@0.1.0 build
+> tsc -p tsconfig.json
+
+
+> @sponsoros/pharos@0.1.0 build
+> tsc -p tsconfig.json && esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --external:viem --external:viem/* --outfile=dist/index.js
+
+
+  dist/index.js  10.4kb
+
+⚡ Done in 3ms
+
+> @sponsoros/web@0.1.0 build
+> next build --webpack
+
+▲ Next.js 16.5.1 (webpack)
+✓ Running next.config.ts took 31ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 3.1s
+  Running TypeScript ...
+  Finished TypeScript in 3.4s ...
+  Collecting page data using 6 workers ...
+  Generating static pages using 6 workers (0/3) ...
+✓ Generating static pages using 6 workers (3/3) in 781ms
+  Finalizing page optimization ...
+  Collecting build traces ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ƒ /api/v1/[...path]
+└ ƒ /workspace/[[...view]]
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+
+
+> @sponsoros/web@0.1.0 test:e2e
+> playwright test
+
+[WebServer] .env not found. Continuing without it.
+[WebServer]
+[WebServer]   dist/index.js  10.4kb
+[WebServer]
+[WebServer] ⚡ Done in 6ms
+[WebServer] (node:32038) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 3 tests using 1 worker
+
+(node:32063) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 tests/workspace.spec.ts:5:1 › walks through public policy, quota, simulation and recorded evidence (5.2s)
+  ✓  2 tests/workspace.spec.ts:51:1 › creates a project, issues and revokes a key through the operator workspace (1.6s)
+  ✓  3 tests/workspace.spec.ts:86:1 › keeps the SDK guide and project navigation accessible on a narrow phone (1.2s)
+
+  3 passed (12.9s)

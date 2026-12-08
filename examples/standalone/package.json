@@ -1,0 +1,9 @@
+{
+  "name": "sponsoros-standalone-example",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "example": "node --env-file-if-exists=.env index.mjs"
+  }
+}

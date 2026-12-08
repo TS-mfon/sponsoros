@@ -1,0 +1,17 @@
+{
+  "name": "@sponsoros/pharos",
+  "version": "0.1.0",
+  "description": "SponsorOS SDK for native Pharos Atlantic sponsored transactions",
+  "type": "module",
+  "sideEffects": false,
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "README.md"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --external:viem --external:viem/* --outfile=dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": { "viem": "2.58.10" },
+  "devDependencies": { "@sponsoros/pharos-wire": "0.1.0", "esbuild": "0.28.1" }
+}

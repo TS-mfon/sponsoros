@@ -1,0 +1,38 @@
+Warning: optimizer settings and `viaIR` have been disabled for accurate coverage reports.
+If you encounter "stack too deep" errors, consider using `--ir-minimum` which enables `viaIR` with minimum optimization resolving most of the errors.
+See more: https://book.getfoundry.sh/guides/best-practices/stack-too-deep
+No files changed, compilation skipped
+Analysing contracts...
+Running tests...
+
+Ran 17 tests for test/QuotaGuard.t.sol:QuotaGuardTest
+[PASS] testApprovedRevertRetainsReservationAndCounterUsesOriginalCaller() (gas: 970779)
+[PASS] testCompetingRequestsAdmitAliceFirst() (gas: 816517)
+[PASS] testCompetingRequestsAdmitBobFirst() (gas: 816537)
+[PASS] testDailyGlobalBudgetAppliesAcrossProjects() (gas: 5149259)
+[PASS] testDailyProjectBudgetBlocksAdditionalExposure() (gas: 585986)
+[PASS] testEmergencyPauseAndLifetimeCeilings() (gas: 1096731)
+[PASS] testIssuancePermissionsAndActiveNonceAcrossProjects() (gas: 852994)
+[PASS] testOpenPolicyIsExplicitAndProjectPauseRequiresOwner() (gas: 539758)
+[PASS] testPolicyRestrictionsAndPreviewLeaveQuotaUntouched() (gas: 331296)
+[PASS] testReservationBindsEveryNativePaymentField() (gas: 575159)
+[PASS] testReservationsExpireAcrossUtcBoundaryAndWeeklyUsagePersists() (gas: 1034160)
+[PASS] testUnknownDisabledAndSupersededPoliciesRemainIneligible() (gas: 250941)
+[PASS] testWalletQuotaIsIndependentAndSurvivesPolicyPublication() (gas: 1007494)
+[PASS] testWeeklyGlobalBudgetAppliesAcrossProjects() (gas: 5185354)
+[PASS] testWeeklyProjectBudgetSurvivesDailyReset() (gas: 634163)
+[PASS] testWeeklyProjectCountSurvivesDailyReset() (gas: 581860)
+[PASS] testWillPayInterfaceAndDirectAccounting() (gas: 648148)
+Suite result: ok. 17 passed; 0 failed; 0 skipped; finished in 25.50ms (90.28ms CPU time)
+
+Ran 1 test suite in 26.93ms (25.50ms CPU time): 17 tests passed, 0 failed, 0 skipped (17 total tests)
+
+╭-------------------------+------------------+------------------+----------------+-----------------╮
+| File                    | % Lines          | % Statements     | % Branches     | % Funcs         |
++==================================================================================================+
+| src/PositiveCounter.sol | 100.00% (4/4)    | 100.00% (4/4)    | 100.00% (1/1)  | 100.00% (1/1)   |
+|-------------------------+------------------+------------------+----------------+-----------------|
+| src/QuotaGuard.sol      | 99.39% (164/165) | 98.37% (242/246) | 88.57% (31/35) | 100.00% (20/20) |
+|-------------------------+------------------+------------------+----------------+-----------------|
+| Total                   | 99.41% (168/169) | 98.40% (246/250) | 88.89% (32/36) | 100.00% (21/21) |
+╰-------------------------+------------------+------------------+----------------+-----------------╯

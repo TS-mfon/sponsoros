@@ -1,0 +1,36 @@
+
+> sponsoros@0.1.0 test:wire
+> npm run coverage -w @sponsoros/pharos-wire
+
+
+> @sponsoros/pharos-wire@0.1.0 coverage
+> npm run build && node --test --experimental-test-coverage --test-coverage-include='dist/**/*.js' --test-coverage-lines=80 test/*.test.mjs
+
+
+> @sponsoros/pharos-wire@0.1.0 build
+> tsc -p tsconfig.json
+
+✔ reproduces the proposal's raw transaction, signing digest, hash, and sender (46.709838ms)
+✔ binds sender signatures to payer data and the exact target (1.226046ms)
+✔ round-trips an access list and 65-byte wallet signature (5.118626ms)
+✔ validates the native integer widths, payer, signatures and data (1.780399ms)
+✔ re-encodes confirmed Atlantic transaction 0xdf7effa6cf87895f4956df3d1e2605d39351b17a35627bec7c1f48644ca48c3d (5.676823ms)
+✔ re-encodes confirmed Atlantic transaction 0xb5901368b444bd9ef84daf6625571ad92e657330682c7284f3fa440b3ca32fe6 (5.846684ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 907.505806
+ℹ start of coverage report
+ℹ ----------------------------------------------------------
+ℹ file      | line % | branch % | funcs % | uncovered lines
+ℹ ----------------------------------------------------------
+ℹ dist      |        |          |         |
+ℹ  index.js | 100.00 |    94.20 |  100.00 |
+ℹ ----------------------------------------------------------
+ℹ all files | 100.00 |    94.20 |  100.00 |
+ℹ ----------------------------------------------------------
+ℹ end of coverage report

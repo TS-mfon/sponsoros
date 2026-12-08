@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: sponsoros
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: 26.13.1
+      - key: DATABASE_URL
+        fromDatabase:
+          name: sponsoros
+          property: connectionString
+      - key: SPONSOROS_OPERATOR_PASSWORD
+        sync: false
+databases:
+  - name: sponsoros
+    plan: free
+    databaseName: sponsoros
+    user: sponsoros
