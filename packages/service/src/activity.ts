@@ -4,6 +4,7 @@ import type { Actor } from './auth.js';
 import { type ChainAdapter, ServiceError } from './chain.js';
 import type { Database } from './database.js';
 import { addressSchema } from './policy.js';
+import type { ProjectRow } from './projects.js';
 import { pendingRequestsFilter, refreshStatus, type RequestRow, requestView } from './requests.js';
 
 const statuses = [
@@ -40,7 +41,7 @@ export function activityInput(url: URL) {
 type Filters = ReturnType<typeof activityInput>;
 
 type Spend = { requests: number; fee: bigint };
-type FeeRecord = Pick<RequestRow, 'status' | 'fee_payer' | 'fee_wei' | 'submitted_at' | 'confirmed_at' | 'project_id' | 'chain_project_id'> & {
+type FeeRecord = Pick<RequestRow, 'status' | 'fee_payer' | 'fee_wei' | 'submitted_at' | 'confirmed_at' | 'project_id'> & {
   hasReceipt: boolean;
   intent: Pick<RequestRow['intent'], 'sender'>;
   native_transaction: Pick<NonNullable<RequestRow['native_transaction']>, 'payer'> | null;
@@ -58,7 +59,7 @@ function ranked(groups: Map<string, Spend>) {
     .map(([id, spend]) => ({ id, requests: spend.requests, settledSpendWei: spend.fee.toString() }));
 }
 
-async function summarize(rows: AsyncIterable<FeeRecord>, projects: Map<string, string>, scope: 'project_id' | 'chain_project_id') {
+async function summarize(rows: AsyncIterable<FeeRecord>, projects: Map<string, string>) {
   const groupProjects = new Map<string, Spend>();
   const groupWallets = new Map<string, Spend>();
   let requests = 0;
@@ -82,7 +83,7 @@ async function summarize(rows: AsyncIterable<FeeRecord>, projects: Map<string, s
     const fee = row.fee_wei && row.fee_payer &&
       row.fee_payer.toLowerCase() === row.native_transaction?.payer?.toLowerCase() ? BigInt(row.fee_wei) : 0n;
     settledSpend += fee;
-    accumulate(groupProjects, row[scope], fee);
+    accumulate(groupProjects, row.project_id, fee);
     accumulate(groupWallets, row.intent.sender, fee);
   }
   return {
@@ -94,12 +95,12 @@ async function summarize(rows: AsyncIterable<FeeRecord>, projects: Map<string, s
 }
 
 export async function activity(db: Database, actor: Exclude<Actor, { role: 'api' }>, filter: Filters, chain?: ChainAdapter) {
-  const projects = await db.collection<{ id: string; owner_key: string; name: string }>('projects').find(
-    { owner_key: actor.ownerKey, ...filter.project && { id: filter.project } }, { projection: { id: 1, name: 1, _id: 0 } },
+  const projects = await db.collection<Pick<ProjectRow, 'id' | 'owner_key' | 'name' | 'live_sponsorship'>>('projects').find(
+    { owner_key: actor.id, ...filter.project && { id: filter.project } },
+    { projection: { id: 1, name: 1, live_sponsorship: 1, _id: 0 } },
   ).toArray();
   const projectNames = new Map(projects.map(({ id, name }) => [id, name]));
-  const scope = actor.role === 'operator' ? 'chain_project_id' : 'project_id';
-  const criteria: Filter<RequestRow> = { [scope]: { $in: [...projectNames.keys()] } };
+  const criteria: Filter<RequestRow> = { project_id: { $in: [...projectNames.keys()] } };
   if (filter.wallet) criteria['intent.sender'] = filter.wallet;
   if (filter.contract) criteria['intent.to'] = filter.contract;
   if (filter.from || filter.to) {
@@ -111,7 +112,10 @@ export async function activity(db: Database, actor: Exclude<Actor, { role: 'api'
   }
   const requests = db.collection<RequestRow>('sponsorship_requests');
   if (chain?.enabled && (!filter.status || ['submitted', 'confirmed', 'reverted', 'rejected'].includes(filter.status))) {
-    const pending = await requests.find({ $and: [criteria, pendingRequestsFilter()] }).sort({ checked_at: 1 }).limit(8).toArray();
+    const liveProjects = projects.filter((project) => project.live_sponsorship === true).map(({ id }) => id);
+    const pending = await requests.find({
+      $and: [{ ...criteria, project_id: { $in: liveProjects } }, pendingRequestsFilter()],
+    }).sort({ checked_at: 1 }).limit(8).toArray();
     for (const row of pending) await refreshStatus(db, row, chain);
   }
 
@@ -124,8 +128,8 @@ export async function activity(db: Database, actor: Exclude<Actor, { role: 'api'
     summarize(requests.aggregate<FeeRecord>([{ $match: overview }, { $project: {
       status: 1, 'intent.sender': 1, 'native_transaction.payer': 1, fee_payer: 1, fee_wei: 1,
       hasReceipt: { $ne: [{ $ifNull: ['$receipt', null] }, null] },
-      submitted_at: 1, confirmed_at: 1, project_id: 1, chain_project_id: 1, _id: 0,
-    } }]), projectNames, scope),
+      submitted_at: 1, confirmed_at: 1, project_id: 1, _id: 0,
+    } }]), projectNames),
     requests.find(pageFilter).sort({ created_at: -1, id: -1 }).limit(31).toArray(),
   ]);
   const entries = page.slice(0, 30);
@@ -133,5 +137,5 @@ export async function activity(db: Database, actor: Exclude<Actor, { role: 'api'
   const cursor = page.length > entries.length && last
     ? Buffer.from(JSON.stringify({ date: last.created_at.toISOString(), id: last.id })).toString('base64url')
     : null;
-  return { requests: entries.map((row) => requestView(row, row[scope])), ...summary, cursor };
+  return { requests: entries.map((row) => requestView(row)), ...summary, cursor };
 }

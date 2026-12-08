@@ -4,7 +4,7 @@ import type { Filter } from 'mongodb';
 import { type Address, type ChainAdapter, type ChainObservation, type Hex, type NativeTransaction, type PreflightResult, type SenderSignature, ServiceError } from './chain.js';
 import { audit, type Database, withLock } from './database.js';
 import { evaluatePolicy, policyLimits, type Transaction } from './policy.js';
-import { activePolicy, findProject, type ProjectRow } from './projects.js';
+import { activePolicy, findProject, requireWritable, type ProjectRow } from './projects.js';
 
 type RequestStatus = 'preparing' | 'prepared' | 'submission_pending' | 'submitted' | 'confirmed' | 'reverted' | 'rejected' | 'failed';
 
@@ -37,9 +37,9 @@ export interface RequestRow {
 const explorer = 'https://atlantic.pharosscan.xyz/tx';
 const offline = { eligible: false, code: 'LIVE_UNAVAILABLE', message: 'Atlantic sponsorship has not been provisioned for this project.' };
 
-export function requestView(row: RequestRow, projectId = row.project_id) {
+export function requestView(row: RequestRow) {
   return {
-    id: row.id, projectId, transaction: row.intent, status: row.status,
+    id: row.id, projectId: row.project_id, transaction: row.intent, status: row.status,
     code: row.code, message: row.message, hash: row.hash,
     explorerUrl: row.hash && (row.receipt || row.status === 'submitted') ? `${explorer}/${row.hash}` : null,
     receipt: row.receipt, feePayer: row.fee_payer, feeWei: row.fee_wei, settlement: row.settlement,
@@ -54,9 +54,8 @@ export function preparationView(row: RequestRow) {
 
 const requests = (db: Database) => db.collection<RequestRow>('sponsorship_requests');
 
-export async function requestById(db: Database, projectId: string, requestId: string, options: { funding?: boolean } = {}): Promise<RequestRow> {
-  const scope = options.funding ? { $or: [{ project_id: projectId }, { chain_project_id: projectId }] } : { project_id: projectId };
-  const row = await requests(db).findOne({ id: requestId, ...scope });
+export async function requestById(db: Database, projectId: string, requestId: string): Promise<RequestRow> {
+  const row = await requests(db).findOne({ id: requestId, project_id: projectId });
   if (!row) throw new ServiceError(404, 'REQUEST_NOT_FOUND', 'The sponsorship request was not found.');
   return row;
 }
@@ -78,7 +77,7 @@ async function localPreflight(db: Database, project: ProjectRow, transaction: Tr
   if (!active) return { result: { eligible: false, code: 'NO_ACTIVE_POLICY', message: 'Activate a sponsorship policy to continue.' } };
   const decision = evaluatePolicy(active.policy, transaction);
   if (!decision.eligible) return { result: decision };
-  if (!chain?.enabled || !active.activationHash) return { result: offline };
+  if (project.live_sponsorship !== true || !chain?.enabled || !active.activationHash) return { result: offline };
   return { result: decision, active };
 }
 
@@ -94,7 +93,7 @@ export async function eligibility(db: Database, project: ProjectRow, transaction
 
 export async function quotas(db: Database, project: ProjectRow, wallet?: Address, chain?: ChainAdapter) {
   const active = await activePolicy(db, project);
-  if (active?.activationHash && chain?.enabled) return chain.quotas({ ...active, wallet });
+  if (project.live_sponsorship === true && active?.activationHash && chain?.enabled) return chain.quotas({ ...active, wallet });
   return {
     source: 'unavailable', paused: project.paused, limits: active ? policyLimits(active.policy) : null,
     message: active ? offline.message : 'Activate a policy to see its configured limits.',
@@ -128,6 +127,10 @@ export async function prepareRequest(db: Database, input: {
   const intent = JSON.parse(JSON.stringify(input.transaction)) as Transaction;
   const result = await withLock(db, `project:${projectId}`, async () => {
     const project = await findProject(db, projectId);
+    if (project.live_sponsorship !== true) {
+      const { result: decision } = await localPreflight(db, project, intent);
+      throw new ServiceError(rejectionStatus(decision.code), decision.code, decision.message);
+    }
     const now = new Date();
     const saved = await requests(db).findOneAndUpdate(
       { project_id: projectId, idempotency_key: idempotencyKey },
@@ -197,7 +200,11 @@ async function deliver(db: Database, row: RequestRow, chain: ChainAdapter, minim
     let existing;
     try {
       existing = await chain.status(current.hash);
-      if (!existing) await chain.broadcast({ raw: current.raw, hash: current.hash });
+      if (!existing) {
+        const project = await findProject(db, current.project_id);
+        if (project.live_sponsorship !== true) throw new ServiceError(503, offline.code, offline.message);
+        await chain.broadcast({ raw: current.raw, hash: current.hash });
+      }
     } catch (error) {
       const issue = phaseError(error);
       const next = issue.status >= 500 ? 'submission_pending' : 'rejected';
@@ -217,6 +224,10 @@ async function deliver(db: Database, row: RequestRow, chain: ChainAdapter, minim
 export async function acceptSignature(db: Database, projectId: string, requestId: string, signature: SenderSignature, chain?: ChainAdapter) {
   if (!chain?.enabled) throw new ServiceError(503, offline.code, offline.message);
   const record = await withLock(db, `request:${requestId}`, async () => {
+    const project = await findProject(db, projectId);
+    if (project.live_sponsorship !== true) throw new ServiceError(503, offline.code, offline.message);
+    requireWritable(project);
+    if (project.paused) throw new ServiceError(409, 'PROJECT_PAUSED', 'Sponsorship is paused for this project.');
     const row = await requestById(db, projectId, requestId);
     if (!row.native_transaction) throw new ServiceError(409, 'REQUEST_NOT_PREPARED', 'Sponsorship must be prepared before attaching a signature.');
     if (row.status !== 'prepared') return row;
@@ -268,6 +279,8 @@ export function pendingRequestsFilter(interval = 15_000): Filter<RequestRow> {
 }
 
 export async function reconcileRequests(db: Database, chain: ChainAdapter) {
-  const rows = await requests(db).find(pendingRequestsFilter()).sort({ checked_at: 1, created_at: 1 }).limit(8).toArray();
+  const projects = await db.collection<ProjectRow>('projects').distinct('id', { live_sponsorship: true });
+  const rows = await requests(db).find({ ...pendingRequestsFilter(), project_id: { $in: projects } })
+    .sort({ checked_at: 1, created_at: 1 }).limit(8).toArray();
   for (const row of rows) await refreshStatus(db, row, chain, 15_000);
 }

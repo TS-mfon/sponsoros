@@ -1,18 +1,18 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
+import { getAccount } from './accounts.js';
 import { ServiceError } from './chain.js';
 import type { Database } from './database.js';
 
 const cookieName = 'sponsoros_session';
-export const operatorOwner = 'operator';
-
 export type Actor =
-  | { role: 'operator'; id: string; ownerKey: string }
+  | { role: 'operator'; id: string; email: string }
   | { role: 'api'; id: string; projectId: string };
 
 interface SessionRecord {
   id: string;
   digest: string;
-  role: 'operator';
+  account_id: string;
   expires_at: Date;
 }
 
@@ -60,24 +60,24 @@ export async function readActor(db: Database, request: Request): Promise<Actor |
   const token = cookieToken(request);
   if (!token) return null;
   const row = await db.collection<SessionRecord>('sessions').findOne(
-    { digest: digest(token), expires_at: { $gt: new Date() }, role: 'operator' },
-    { projection: { _id: 0, id: 1, role: 1 } },
+    { digest: digest(token), expires_at: { $gt: new Date() }, account_id: { $type: 'string' } },
+    { projection: { _id: 0, account_id: 1 } },
   );
-  return row ? { id: row.id, role: row.role, ownerKey: operatorOwner } : null;
+  const account = row && await getAccount(db, row.account_id);
+  return account ? { role: 'operator', ...account } : null;
 }
 
 export function sessionCookie(token: string, maxAge: number, secure: boolean) {
   return `${cookieName}=${token}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
-export async function createSession(db: Database, role: 'operator', secure: boolean) {
-  const id = randomUUID();
+export async function createSession(db: Database, accountId: string, secure: boolean) {
   const token = randomBytes(32).toString('base64url');
   const maxAge = 43_200;
   await db.collection<SessionRecord>('sessions').insertOne({
-    id, digest: digest(token), role, expires_at: new Date(Date.now() + maxAge * 1000),
+    id: randomUUID(), digest: digest(token), account_id: accountId, expires_at: new Date(Date.now() + maxAge * 1000),
   });
-  return { id, cookie: sessionCookie(token, maxAge, secure) };
+  return sessionCookie(token, maxAge, secure);
 }
 
 export async function clearSession(db: Database, request: Request, secure: boolean) {
@@ -89,6 +89,11 @@ export async function clearSession(db: Database, request: Request, secure: boole
 export function newApiKey() {
   const secret = `so_${randomBytes(32).toString('base64url')}`;
   return { id: randomUUID(), secret, digest: digest(secret), prefix: secret.slice(0, 11) };
+}
+
+export function authClientBucket(request: Request, trustVercelIp: boolean) {
+  const ip = trustVercelIp ? request.headers.get('x-vercel-forwarded-for') : null;
+  return ip && isIP(ip) ? digest(ip) : 'unidentified';
 }
 
 export async function rateLimit(db: Database, scope: string, limit: number, seconds: number) {

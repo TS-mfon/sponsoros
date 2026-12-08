@@ -118,7 +118,7 @@ function PolicyEditor({ startPolicy, project, onSaved }: PolicyEditorProps) {
   return (
     <form className="panel stack form-panel" onSubmit={save}>
       <div className="section-heading">
-        <div><h2>Policy builder</h2><p className="muted">Validate your rules, then save a version to activate on Atlantic.</p></div>
+        <div><h2>Policy builder</h2><p className="muted">Validate your rules and save a version.</p></div>
         <div className="segmented" aria-label="Policy editor mode">
           <button type="button" aria-pressed={mode === "visual"} onClick={() => switchMode("visual")}>Visual</button>
           <button type="button" aria-pressed={mode === "json"} onClick={() => switchMode("json")}>JSON</button>
@@ -197,6 +197,7 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
     <div className="page-stack">
       <PageHeader title="SponsorFlow" description="Define who can request sponsorship, which calls are eligible, and the maximum gas exposure." />
       {project.archived ? <Notice>Restore this project in SponsorHub to make policy changes.</Notice> : null}
+      {!project.archived && !project.liveSponsorship ? <Notice>Activating a policy requires hosted sponsorship for this project.</Notice> : null}
       {resource.error ? <Notice tone="negative">{resource.error} <button className="text-link" type="button" onClick={resource.refresh}>Retry</button></Notice> : null}
       {resource.loading ? <Loading>Loading policy versions</Loading> : null}
       {resource.data ? (
@@ -211,7 +212,7 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
             {policies.map((item) => (
               <li key={item.version}>
                 <div><strong>Version {item.version}</strong><p className="muted small">{datetime(item.createdAt)}</p>{item.activationHash ? <TxLink hash={item.activationHash} label="Activation transaction" /> : null}</div>
-                {confirmVersion === item.version ? (
+                {confirmVersion === item.version && project.liveSponsorship && !project.archived ? (
                   <div className="button-row">
                     <button className="button button-small button-primary" type="button" onClick={() => activate(item.version)} disabled={busy}>Confirm activation</button>
                     <button className="button button-small" type="button" onClick={() => setConfirmVersion(undefined)} disabled={busy}>Cancel</button>
@@ -219,7 +220,8 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
                 ) : (
                   <div className="button-row">
                     <button className="button button-small" type="button" onClick={() => setEditing(item)}>Use in builder</button>
-                    {item.version > (project.activeVersion ?? 0) && !project.archived ? <button className="button button-small" type="button" onClick={() => setConfirmVersion(item.version)}>Activate version</button> : item.version === project.activeVersion ? <Badge tone="positive">Active</Badge> : null}
+                    {item.version === project.activeVersion ? <Badge tone="positive">Active</Badge> : null}
+                    {project.liveSponsorship && !project.archived && item.version > (project.activeVersion ?? 0) ? <button className="button button-small" type="button" onClick={() => setConfirmVersion(item.version)}>Activate version</button> : null}
                   </div>
                 )}
               </li>

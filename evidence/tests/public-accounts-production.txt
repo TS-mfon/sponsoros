@@ -1,0 +1,71 @@
+Production build dpl_2TFfaLDQ2VrTAxZcdrPQhQm77xSb, sponsoros-lime.vercel.app
+
+E2E_BASE_URL=https://sponsoros-lime.vercel.app npm run test:e2e -w @sponsoros/web
+
+> @sponsoros/web@0.1.0 test:e2e
+> playwright test
+
+
+Running 5 tests using 1 worker
+
+(node:42287) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 tests/workspace.spec.ts:38:1 › opens the real workspace from the full-screen sponsorship hero (5.5s)
+  ✓  2 tests/workspace.spec.ts:59:1 › creates private workspaces and restores the original workspace after signing in again (24.9s)
+  ✓  3 tests/workspace.spec.ts:101:1 › creates a real project, saves a policy and checks a transaction (24.4s)
+  ✘  4 tests/workspace.spec.ts:143:1 › issues and revokes a scoped key in a persisted project (31.3s)
+(node:42869) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  5 tests/workspace.spec.ts:172:1 › keeps the blue hero and SDK guide usable on a reduced-motion phone (5.6s)
+
+
+  1) tests/workspace.spec.ts:143:1 › issues and revokes a scoped key in a persisted project ────────
+
+    Error: page.goto: net::ERR_TIMED_OUT at https://sponsoros-lime.vercel.app/workspace/signup
+    Call log:
+      - navigating to "https://sponsoros-lime.vercel.app/workspace/signup", waiting until "load"
+
+
+      142 |
+      143 | test("issues and revokes a scoped key in a persisted project", async ({ page }) => {
+    > 144 |   await page.goto("/workspace/signup");
+          |              ^
+      145 |   await createAccount(page);
+      146 |   await createProject(page);
+      147 |
+        at /home/sudodave/sponsoros/apps/web/tests/workspace.spec.ts:144:14
+
+    Error Context: test-results/workspace-issues-and-revok-8dcd1--key-in-a-persisted-project/error-context.md
+
+  1 failed
+    tests/workspace.spec.ts:143:1 › issues and revokes a scoped key in a persisted project ─────────
+  4 passed (1.6m)
+npm error Lifecycle script `test:e2e` failed with error:
+npm error code 1
+npm error path /home/sudodave/sponsoros/apps/web
+npm error workspace @sponsoros/web@0.1.0
+npm error location /home/sudodave/sponsoros/apps/web
+npm error command failed
+npm error command sh -c playwright test
+
+Browser retry: issues and revokes a scoped key
+
+> @sponsoros/web@0.1.0 test:e2e
+> playwright test -g issues and revokes a scoped key
+
+
+Running 1 test using 1 worker
+
+(node:43167) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 tests/workspace.spec.ts:143:1 › issues and revokes a scoped key in a persisted project (14.9s)
+
+  1 passed (16.1s)
+
+Independent SDK installation and hosted API and CLI checks
+
+Production MongoDB health passed. Atlantic enabled = false.
+Packed SDK ran outside the workspace, authenticated with a project key, and reported the draft project quota as unavailable.
+Production CLI verified 30 account, project, policy, quota, preflight, key and activity operations.
+Atlantic checks blocked: 7.
+Packed SDK received HTTP 401 after key revocation.

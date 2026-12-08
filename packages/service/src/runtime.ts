@@ -24,7 +24,7 @@ function initializeService() {
   return createService({
     db: client.db(process.env.MONGODB_DB || 'sponsoros'),
     origin: configuredOrigin ? new URL(configuredOrigin).origin : undefined,
-    operatorPassword: process.env.SPONSOROS_OPERATOR_PASSWORD,
+    trustVercelIp: process.env.VERCEL === '1',
     chain,
     reconcileSecret: process.env.CRON_SECRET,
   });

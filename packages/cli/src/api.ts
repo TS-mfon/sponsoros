@@ -55,6 +55,18 @@ export interface RequestOptions {
   idempotencyKey?: string;
 }
 
+interface AccountCredentials {
+  email: string;
+  password: string;
+}
+
+export function accountCredentials(env: NodeJS.ProcessEnv): AccountCredentials {
+  return {
+    email: text(env.SPONSOROS_EMAIL, 'SPONSOROS_EMAIL'),
+    password: text(env.SPONSOROS_PASSWORD, 'SPONSOROS_PASSWORD'),
+  };
+}
+
 export class CliApi {
   readonly baseUrl: string;
   private sessionCookie?: string;
@@ -76,13 +88,26 @@ export class CliApi {
     return body;
   }
 
-  async signIn(password: string) {
-    const { body, response } = await this.fetchJson('/sessions', { method: 'POST', body: { password } });
+  signIn(credentials: AccountCredentials) {
+    return this.startSession('/sessions', credentials);
+  }
+
+  createAccount(credentials: AccountCredentials) {
+    return this.startSession('/accounts', credentials);
+  }
+
+  private async startSession(path: '/accounts' | '/sessions', credentials: AccountCredentials) {
+    const { body, response } = await this.fetchJson(path, { method: 'POST', body: credentials });
     const cookie = response.headers.get('set-cookie')?.split(';', 1)[0];
-    if (record(body).role !== 'operator' || !cookie || !/^sponsoros_session=[A-Za-z0-9_-]{43}$/.test(cookie)) {
-      throw new CliError('Operator login did not return a valid session.', 'INVALID_RESPONSE');
+    const session = record(body);
+    const account = record(session.account, 'account identity');
+    const { id, email } = account;
+    if (session.role !== 'operator' || typeof id !== 'string' || !id || typeof email !== 'string' || !email ||
+        !cookie || !/^sponsoros_session=[A-Za-z0-9_-]{43}$/.test(cookie)) {
+      throw new CliError('SponsorOS did not return a valid account session.', 'INVALID_RESPONSE');
     }
     this.sessionCookie = cookie;
+    return { role: session.role, account: { id, email } };
   }
 
   async signOut() {

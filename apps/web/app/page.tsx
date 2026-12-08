@@ -22,8 +22,9 @@ export default function Home() {
           <Brand />
           <nav aria-label="Main navigation">
             <a className="landing-tools-link" href="#tools">Tools</a>
-            <Link href="/workspace/kit">SDK</Link>
-            <Link href="/workspace/login" className="landing-sign-in">Sign in</Link>
+            <Link href="/workspace/kit" className="landing-sdk-link">SDK</Link>
+            <Link href="/workspace/login">Sign in</Link>
+            <Link href="/workspace/signup" className="landing-create-account">Create account</Link>
           </nav>
         </header>
         <div className="hero-copy">
@@ -38,7 +39,7 @@ export default function Home() {
       <section className="landing-section site-width" id="tools" aria-labelledby="tools-title">
         <div className="landing-section-heading">
           <h2 id="tools-title">Your sponsorship workspace</h2>
-          <Link href="/workspace/login" className="text-link">Sign in <ArrowRight size={16} aria-hidden="true" /></Link>
+          <Link href="/workspace/signup" className="text-link">Create an account <ArrowRight size={16} aria-hidden="true" /></Link>
         </div>
         <ul className="module-list">
           {modules.map(({ name, icon: Icon, description }) => (

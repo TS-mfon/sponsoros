@@ -45,6 +45,7 @@ export async function withLock<T>(db: Database, key: string, run: () => Promise<
 
 export async function initializeDatabase(db: Database) {
   await Promise.all([
+    db.collection('accounts').createIndex({ email: 1 }, { unique: true }),
     db.collection('projects').createIndexes([
       { key: { id: 1 }, unique: true }, { key: { owner_key: 1, created_at: -1, id: 1 } },
     ]),

@@ -55,6 +55,7 @@ export function Overview({ project, readiness, readinessError, onRefresh }: Over
                 { name: "Chain ID", value: <span className="mono">{readiness.chainId}</span> },
                 { name: "Live sponsorship", value: <Badge tone={readiness.live ? "positive" : "notice"}>{readiness.live ? "Ready" : "Setup required"}</Badge> },
               ]} />
+              {project && readiness.live && !project.liveSponsorship ? <Notice>Hosted sponsorship has yet to be provisioned for this project.</Notice> : null}
               {readiness.blockers.length ? <ul className="readiness-list">{readiness.blockers.map((item) => <li key={item}><CircleDot size={13} aria-hidden="true" />{item}</li>)}</ul> : null}
             </>
           ) : !readinessError ? <Loading>Checking readiness</Loading> : null}

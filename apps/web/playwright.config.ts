@@ -1,14 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 const external = process.env.E2E_BASE_URL;
 const port = process.env.E2E_PORT ?? "3211";
 const baseURL = external ?? "http://127.0.0.1:" + port;
-if (!external) {
-  process.env.E2E_OPERATOR_PASSWORD ??= randomUUID();
-  process.env.E2E_RUN_ID ??= randomUUID();
-}
 
 export default defineConfig({
   testDir: "./tests",
@@ -25,7 +20,6 @@ export default defineConfig({
     env: {
       PORT: port,
       SPONSOROS_E2E_DATABASE: "1",
-      SPONSOROS_OPERATOR_PASSWORD: process.env.E2E_OPERATOR_PASSWORD!,
       SPONSOROS_ORIGIN: baseURL,
       MONGODB_URI: "",
       ATLANTIC_RPC_URL: "",

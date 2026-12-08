@@ -85,15 +85,29 @@ it('prepares and sends a signature recoverable to the configured Atlantic sender
 it('preserves the result of a write when the session close request fails', async () => {
   const token = 'sponsoros_session=' + 'a'.repeat(43);
   const project = { id: randomUUID() };
+  const account = { id: randomUUID(), email: randomUUID() + '@example.com' };
   const fetcher = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(Response.json({ role: 'operator' }, { status: 201, headers: { 'set-cookie': token + '; Secure; HttpOnly' } }))
+    .mockResolvedValueOnce(Response.json({ role: 'operator', account }, { status: 201, headers: { 'set-cookie': token + '; Secure; HttpOnly' } }))
     .mockResolvedValueOnce(Response.json({ project }, { status: 201 }))
     .mockRejectedValueOnce(new Error('Connection dropped'));
-  const env = { SPONSOROS_BASE_URL: origin, SPONSOROS_OPERATOR_PASSWORD: randomUUID() };
+  const password = randomUUID();
+  const env = { SPONSOROS_BASE_URL: origin, SPONSOROS_EMAIL: account.email, SPONSOROS_PASSWORD: password };
 
   await expect(runCommand(['project', 'create', '--name', 'CLI test'], env, fetcher)).resolves.toEqual({ body: { project }, exitCode: 0 });
-  const [, write, logout] = fetcher.mock.calls.map(([input, init]) => new Request(input, init));
+  const [login, write, logout] = fetcher.mock.calls.map(([input, init]) => new Request(input, init));
+  expect(login?.url).toBe(origin + '/api/v1/sessions');
+  await expect(login?.json()).resolves.toEqual({ email: account.email, password });
   expect(write?.method).toBe('POST');
   expect(write?.headers.get('cookie')).toBe(token);
   expect(logout?.method).toBe('DELETE');
+});
+
+it('requires the account identity in a successful sign-in response', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ role: 'operator' }, {
+    status: 201, headers: { 'set-cookie': 'sponsoros_session=' + 'a'.repeat(43) + '; Secure; HttpOnly' },
+  }));
+  const env = { SPONSOROS_BASE_URL: origin, SPONSOROS_EMAIL: randomUUID() + '@example.com', SPONSOROS_PASSWORD: randomUUID() };
+
+  await expect(runCommand(['session'], env, fetcher)).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });

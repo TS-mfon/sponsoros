@@ -1,6 +1,6 @@
 import { open, unlink } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { CliApi, CliError, address, projectPath, query, readObject, record, text } from './api.js';
+import { CliApi, CliError, accountCredentials, address, projectPath, query, readObject, record, text } from './api.js';
 import { verify } from './verify.js';
 import { sender, sponsorKit, transactionRequest } from './sdk.js';
 
@@ -29,7 +29,9 @@ const options = {
 } as const;
 
 const usage = 'Usage: sponsoros <command> [action] [options]\n' +
-  '  health | readiness | session | verify [--live --policy <json> --transaction <json>]\n' +
+  '  health | readiness | session\n' +
+  '  verify [--live --project <id> --transaction <json>]\n' +
+  '  account create\n' +
   '  project list|get|create|edit|archive|restore\n' +
   '  policy list|validate|create|activate\n' +
   '  quota get|pause|resume\n' +
@@ -37,7 +39,7 @@ const usage = 'Usage: sponsoros <command> [action] [options]\n' +
   '  preflight --project <id> --transaction <json>\n' +
   '  sponsor prepare|attach|send|status|wait\n' +
   '  watch | activity | audit\n' +
-  'Use --url or SPONSOROS_BASE_URL. Provide credentials through the environment.';
+  'Use --url or SPONSOROS_BASE_URL. Set SPONSOROS_EMAIL and SPONSOROS_PASSWORD for account commands.';
 
 const mutations = {
   paused: { paused: true },
@@ -87,7 +89,7 @@ export async function runCommand(args: string[], env: NodeJS.ProcessEnv = proces
   const transaction = () => readObject(text(values.transaction, '--transaction'), 'transaction');
   const policy = () => readObject(text(values.policy, '--policy'), 'policy');
   const operator = async (run: () => Promise<unknown>) => {
-    await api.signIn(text(env.SPONSOROS_OPERATOR_PASSWORD, 'SPONSOROS_OPERATOR_PASSWORD'));
+    await api.signIn(accountCredentials(env));
     try {
       return await run();
     } finally {
@@ -106,6 +108,10 @@ export async function runCommand(args: string[], env: NodeJS.ProcessEnv = proces
   switch (command) {
     case 'health': body = await api.request('/health'); break;
     case 'readiness': body = await api.request('/readiness'); break;
+    case 'account create':
+      body = await api.createAccount(accountCredentials(env));
+      await api.signOut().catch(() => undefined);
+      break;
     case 'session': body = await operator(() => api.request('/session', admin)); break;
     case 'project list': body = await operator(() => api.request('/projects', admin)); break;
     case 'project get': body = await operator(() => api.request(path(), admin)); break;
@@ -199,8 +205,8 @@ export async function runCommand(args: string[], env: NodeJS.ProcessEnv = proces
     case 'audit': body = await operator(() => api.request(path() + '/audit', admin)); break;
     case 'verify': {
       const result = await verify(api, {
-        password: env.SPONSOROS_OPERATOR_PASSWORD,
         live: values.live,
+        liveProjectId: values.project,
         policy: values.policy ? await policy() : undefined,
         transaction: values.transaction ? await transaction() : undefined,
         env, fetcher,

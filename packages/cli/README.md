@@ -14,14 +14,15 @@ npm install --global ./sponsoros-cli-0.1.0.tgz
 
 Node.js 22 or newer runs the packed CLI. Use `node packages/cli/dist/cli.js` to run directly from the checkout.
 
-Set `SPONSOROS_BASE_URL` to the HTTPS production origin, or pass `--url`. Provide `SPONSOROS_OPERATOR_PASSWORD` through a secret manager or the process environment for operator commands. Provide `SPONSOROS_API_KEY` for project SDK commands. Set `SPONSOROS_PROJECT_ID` or pass `--project`. The CLI opens and closes an operator session per command.
+Set `SPONSOROS_BASE_URL` to the HTTPS production origin, or pass `--url`. Create an account on the site or run `sponsoros account create`. Set `SPONSOROS_EMAIL` and supply your personal `SPONSOROS_PASSWORD` through a secret manager or the process environment. The CLI opens and closes an account session per management command. For project SDK commands, supply `SPONSOROS_API_KEY` and set `SPONSOROS_PROJECT_ID` or pass `--project`.
 
 ## Commands
 
 | Command | Inputs and action |
 | --- | --- |
 | `health`, `readiness` | Check the hosted database and Atlantic configuration. |
-| `session` | Sign in and read the current operator role. |
+| `account create` | Create an account with the configured email and password. |
+| `session` | Sign in with your account and read its ID and email. |
 | `project list`, `project get` | List projects or read the selected project. |
 | `project create`, `project edit` | Set `--name`, `--description`, or `--dapp-url`. Creation requires a name. |
 | `project archive` | Archive the project and pause sponsorship. |
@@ -50,9 +51,11 @@ The JSON file contains `sender`, `to`, `data`, and optional `value`, `gasLimit`,
 ```sh
 sponsoros readiness --url https://sponsoros.example.com
 sponsoros verify --url https://sponsoros.example.com
-sponsoros verify --url https://sponsoros.example.com --live --policy live-policy.json --transaction live-call.json
+sponsoros verify --url https://sponsoros.example.com --live --project <test-project-id> --transaction live-call.json
 ```
 
-`verify` uses your operator credential to create a project, validate and store a policy, exercise project and key isolation, inspect quota and activity, revoke its temporary project key, and archive its project. For actual sponsored execution, supply an activated and funded signing wallet, an eligible call in your authorized test environment, a policy for that call, and the expected sponsor address. A live run spends Atlantic resources only through that policy and call.
+`verify` uses your account to create a disposable project, validate and store a policy, exercise project and key isolation, inspect quota and activity, revoke its temporary project key, and archive its project. You can pass `--policy` to validate your own policy in the disposable project.
+
+For actual sponsored execution, select a project you own with Atlantic sponsorship enabled and a published policy. Supply its ID explicitly along with an activated signing wallet, an authorized call, and `SPONSOROS_SPONSOR_ADDRESS`. The live check submits the call with a temporary key and revokes the key afterwards. The result includes the live project ID and the confirmed hash when available.
 
 The report classifies each check as passed, failed, or blocked. Exit code `0` means all checks passed. Exit code `2` means the report contains a failure or a blocked live check. Exit code `1` means an individual command could not run.

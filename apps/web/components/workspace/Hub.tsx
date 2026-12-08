@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { CopyButton } from "@/components/CopyButton";
 import { Badge, DefinitionList, EmptyState, External, Loading, Notice, PageHeader } from "@/components/ui";
-import { apiRequest, projectPath, type AccessKey, type Project, type Role } from "@/lib/api";
+import { apiRequest, projectPath, type AccessKey, type Project } from "@/lib/api";
 import { datetime, errorMessage, externalUrl } from "@/lib/format";
 import { useResource } from "@/lib/use-resource";
 import { viewHref } from "@/lib/views";
@@ -13,7 +13,6 @@ import { viewHref } from "@/lib/views";
 interface HubProps {
   project?: Project;
   projects: Project[];
-  role: Role;
   onSelect: (id: string) => void;
   onSave: (project?: Project) => void;
 }
@@ -167,9 +166,8 @@ function ArchiveProject({ project, onSave }: { project: Project; onSave: HubProp
   );
 }
 
-export function Hub({ project, projects, role, onSave, onSelect }: HubProps) {
+export function Hub({ project, projects, onSave, onSelect }: HubProps) {
   const [creating, setCreating] = useState(false);
-  const isOperator = role === "operator";
   const appUrl = externalUrl(project?.dappUrl ?? null);
 
   function created(next?: Project) {
@@ -180,7 +178,7 @@ export function Hub({ project, projects, role, onSave, onSelect }: HubProps) {
   return (
     <div className="page-stack">
       <PageHeader title="SponsorHub" description="Manage your projects and the credentials that connect them to SponsorKit.">
-        {isOperator && projects.length && !creating ? <button className="button button-primary" type="button" onClick={() => setCreating(true)}><FolderPlus size={17} aria-hidden="true" /> New project</button> : null}
+        {projects.length > 0 && !creating ? <button className="button button-primary" type="button" onClick={() => setCreating(true)}><FolderPlus size={17} aria-hidden="true" /> New project</button> : null}
       </PageHeader>
       {projects.length ? (
         <section className="panel stack">
@@ -193,7 +191,7 @@ export function Hub({ project, projects, role, onSave, onSelect }: HubProps) {
           ))}</ul>
         </section>
       ) : null}
-      {isOperator && (creating || !project) ? <ProjectForm onSave={created} onCancel={project ? () => setCreating(false) : undefined} /> : null}
+      {creating || !project ? <ProjectForm onSave={created} onCancel={project ? () => setCreating(false) : undefined} /> : null}
       {project && !creating ? (
         <>
           <section className="panel stack">
@@ -210,13 +208,9 @@ export function Hub({ project, projects, role, onSave, onSelect }: HubProps) {
               <Link className="button button-small" href={viewHref("watch", project.id)}>View project activity</Link>
             </div>
           </section>
-          {isOperator ? (
-            <>
-              {!project.archived ? <ProjectForm key={project.id} project={project} onSave={onSave} /> : null}
-              <AccessKeys project={project} />
-              <ArchiveProject project={project} onSave={onSave} />
-            </>
-          ) : <Notice tone="neutral">Sign in as an operator to create projects and manage API keys.</Notice>}
+          {!project.archived ? <ProjectForm key={project.id} project={project} onSave={onSave} /> : null}
+          <AccessKeys project={project} />
+          <ArchiveProject project={project} onSave={onSave} />
         </>
       ) : null}
     </div>

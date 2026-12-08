@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, test, vi } from 'vitest';
 import { type ChainAdapter, type ChainObservation, type Hex, ServiceError } from '../src/chain.js';
 import { createService } from '../src/service.js';
@@ -8,13 +8,12 @@ import { startTestDatabase } from './test-database.js';
 
 let database: Awaited<ReturnType<typeof startTestDatabase>>;
 const origin = 'http://localhost:3000';
-const password = randomUUID();
-
+const reconcileSecret = randomUUID();
 beforeAll(async () => { database = await startTestDatabase(); }, 40_000);
 afterAll(async () => { await database?.stop(); });
 
-function server(chain?: ChainAdapter) {
-  const app = createService({ db: database.db, origin, operatorPassword: password, chain });
+function server(chain?: ChainAdapter, trustVercelIp = false) {
+  const app = createService({ db: database.db, origin, chain, trustVercelIp, reconcileSecret });
   return function send(path: string, method = 'GET', body?: unknown, headers?: Record<string, string>) {
     return app(new Request(origin + '/api/v1' + path, {
       method,
@@ -29,8 +28,12 @@ function cookie(response: Response) {
   return response.headers.get('set-cookie')!.split(';')[0];
 }
 
+function account() {
+  return { email: randomUUID() + '@example.com', password: randomUUID() };
+}
+
 async function operator(send: ReturnType<typeof server>) {
-  return { cookie: cookie(await send('/sessions', 'POST', { password })) };
+  return { cookie: cookie(await send('/accounts', 'POST', account())) };
 }
 
 async function createProject(send: ReturnType<typeof server>, asOperator: Record<string, string>, activate = true) {
@@ -41,16 +44,170 @@ async function createProject(send: ReturnType<typeof server>, asOperator: Record
   const draft = await send(path + '/policies', 'POST', { policy: seedPolicy }, asOperator);
   assert.equal(draft.status, 201);
   const { version } = await draft.json();
-  if (activate) assert.equal((await send(path + '/policies/' + version.version + '/activate', 'POST', undefined, asOperator)).status, 200);
+  if (activate) {
+    await database.db.collection('projects').updateOne({ id: project.id }, { $set: { live_sponsorship: true } });
+    assert.equal((await send(path + '/policies/' + version.version + '/activate', 'POST', undefined, asOperator)).status, 200);
+  }
   return path;
 }
+
+test('anyone can create an account and sign back in with their own password', async () => {
+  const send = server();
+  const input = account();
+  const signedUp = await send('/accounts', 'POST', { ...input, email: ' ' + input.email.toUpperCase() + ' ' });
+  const first = { cookie: cookie(signedUp) };
+  assert.match(signedUp.headers.get('set-cookie')!, /; HttpOnly; SameSite=Lax/);
+  const profile = await signedUp.json();
+  assert.equal(profile.role, 'operator');
+  assert.equal(profile.account.email, input.email);
+  assert.deepEqual(Object.keys(profile.account).sort(), ['email', 'id']);
+  assert.deepEqual(await send('/session', 'GET', undefined, first).then((response) => response.json()), profile);
+  const stored = await database.db.collection('accounts').findOne({ email: input.email });
+  assert(stored);
+  assert.equal(JSON.stringify(stored).includes(input.password), false);
+
+  assert.equal((await send('/sessions', 'DELETE', undefined, first)).status, 204);
+  assert.deepEqual(await send('/session', 'GET', undefined, first).then((response) => response.json()), { role: 'anonymous' });
+  assert.equal((await send('/sessions', 'POST', { password: input.password })).status, 400);
+  assert.equal((await send('/sessions', 'POST', { ...input, password: randomUUID() })).status, 401);
+  const signedIn = await send('/sessions', 'POST', input);
+  const second = { cookie: cookie(signedIn) };
+  assert.notEqual(first.cookie, second.cookie);
+  assert.deepEqual(await signedIn.json(), profile);
+});
+
+test('validates account signup and creates a single account for identical email submissions', async () => {
+  const send = server();
+  const input = account();
+  const csrf = await send('/accounts', 'POST', input, { origin: 'https://example.test' });
+  assert.equal(csrf.status, 403);
+  assert.equal((await send('/accounts', 'POST', { ...input, password: 'short' })).status, 400);
+  assert.equal((await send('/accounts', 'POST', { ...input, role: 'operator' })).status, 400);
+  const registrations = await Promise.all([
+    send('/accounts', 'POST', input),
+    send('/accounts', 'POST', { ...input, email: input.email.toUpperCase() }),
+  ]);
+  assert.deepEqual(registrations.map(({ status }) => status).sort(), [201, 409]);
+  const conflict = registrations.find(({ status }) => status === 409)!;
+  assert.equal((await conflict.json()).error.code, 'ACCOUNT_EXISTS');
+  assert.equal(await database.db.collection('accounts').countDocuments({ email: input.email }), 1);
+});
+
+test('retires shared sessions and leaves legacy projects unclaimed', async () => {
+  const send = server();
+  const token = randomBytes(32).toString('base64url');
+  const legacy = { cookie: 'sponsoros_session=' + token };
+  const projectId = randomUUID();
+  await database.db.collection('sessions').insertOne({
+    id: randomUUID(), role: 'operator', digest: createHash('sha256').update(token).digest('hex'),
+    expires_at: new Date(Date.now() + 60_000),
+  });
+  await database.db.collection('projects').insertOne({ id: projectId, owner_key: 'operator' });
+  assert.deepEqual(await send('/session', 'GET', undefined, legacy).then((res) => res.json()), { role: 'anonymous' });
+  const owner = await operator(send);
+  assert.equal((await send('/projects/' + projectId, 'GET', undefined, owner)).status, 404);
+  assert.deepEqual(await send('/projects', 'GET', undefined, owner).then((res) => res.json()), { projects: [] });
+});
+
+test('limits repeated public signup attempts from the same Vercel client', async () => {
+  const send = server(undefined, true);
+  const headers = { 'x-vercel-forwarded-for': '192.0.2.36' };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      assert.equal((await send('/accounts', 'POST', {}, headers)).status, 400);
+    }
+    assert.equal((await send('/accounts', 'POST', account(), headers)).status, 429);
+    assert.equal((await send('/accounts', 'POST', account(), { 'x-vercel-forwarded-for': '192.0.2.37' })).status, 201);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('isolates dashboard projects, activity, policies and keys across signed-in accounts', async () => {
+  const { chain } = chainBehavior();
+  const send = server(chain);
+  const owner = await operator(send);
+  const visitor = await operator(send);
+  const ownerPath = await createProject(send, owner);
+  const visitorPath = await createProject(send, visitor, false);
+  const id = ownerPath.split('/').at(-1)!;
+  const visitorId = visitorPath.split('/').at(-1)!;
+  const projects = await send('/projects', 'GET', undefined, visitor).then((res) => res.json());
+  assert.deepEqual(projects.projects.map((project: { id: string }) => project.id), [visitorId]);
+  for (const route of ['', '/keys', '/policies', '/quotas', '/audit']) {
+    assert.equal((await send(ownerPath + route, 'GET', undefined, visitor)).status, 404);
+  }
+  assert.equal((await send(ownerPath, 'PATCH', { name: 'Visitor project' }, visitor)).status, 404);
+  assert.equal((await send(ownerPath + '/requests', 'POST', { transaction: seedTransaction }, visitor)).status, 404);
+  const issued = await send(ownerPath + '/keys', 'POST', { name: 'Owner integration' }, owner);
+  assert.equal(issued.status, 201);
+  const { key, secret } = await issued.json();
+  assert.equal((await send(ownerPath + '/keys/' + key.id, 'DELETE', undefined, visitor)).status, 404);
+  const authorization = 'Bearer ' + secret;
+  const created = await send(ownerPath + '/requests', 'POST', { transaction: seedTransaction }, {
+    authorization, 'idempotency-key': randomUUID(),
+  });
+  assert.equal(created.status, 201);
+  const { request } = await created.json();
+  assert.equal((await send(ownerPath + '/requests/' + request.id, 'GET', undefined, visitor)).status, 404);
+  assert.equal((await send(visitorPath + '/requests/' + request.id, 'GET', undefined, visitor)).status, 404);
+  const ownerActivity = await send('/activity?project=' + id, 'GET', undefined, owner).then((res) => res.json());
+  assert.equal(ownerActivity.totals.requests, 1);
+  for (const route of ['/activity', '/activity?project=' + id]) {
+    const visitorActivity = await send(route, 'GET', undefined, visitor).then((res) => res.json());
+    assert.equal(visitorActivity.totals.requests, 0);
+    assert.deepEqual(visitorActivity.requests, []);
+  }
+});
+
+test('public account projects cannot spend from the hosted payer before provisioning', async () => {
+  const { chain } = chainBehavior();
+  const send = server(chain);
+  const owner = await operator(send);
+  assert.equal((await send('/projects', 'POST', { name: 'New project', liveSponsorship: true }, owner)).status, 400);
+  const path = await createProject(send, owner, false);
+  const activation = await send(path + '/policies/1/activate', 'POST', undefined, owner);
+  assert.equal(activation.status, 503);
+  assert.equal((await activation.json()).error.code, 'LIVE_UNAVAILABLE');
+  assert.equal((await send(path, 'GET', undefined, owner).then((res) => res.json())).project.liveSponsorship, false);
+  assert.equal((await send(path + '/keys', 'POST', { name: 'Draft integration' }, owner)).status, 201);
+  assert.equal(chain.publish.mock.calls.length, 0);
+});
+
+test('a withdrawal stops new reservations and queued broadcasts', async () => {
+  const { chain } = chainBehavior(('0x' + 'b'.repeat(64)) as Hex);
+  const send = server(chain);
+  const owner = await operator(send);
+  const path = await createProject(send, owner);
+  const projectId = path.split('/').at(-1)!;
+  const key = await send(path + '/keys', 'POST', { name: 'Delegated integration' }, owner).then((res) => res.json());
+  const headers = { authorization: 'Bearer ' + key.secret, 'idempotency-key': randomUUID() };
+  const body = { transaction: seedTransaction };
+  const { request } = await send(path + '/requests', 'POST', body, headers).then((res) => res.json());
+  chain.status.mockImplementationOnce(async () => {
+    await database.db.collection('projects').updateOne({ id: projectId }, { $set: { live_sponsorship: false } });
+    return null;
+  });
+  assert.equal((await send(path + '/requests/' + request.id + '/signature', 'POST', { signature }, headers)).status, 503);
+  assert.equal((await send('/reconcile', 'GET', undefined, { authorization: 'Bearer ' + reconcileSecret })).status, 200);
+  assert.equal((await send(path + '/eligibility', 'POST', body, headers).then((res) => res.json())).code, 'LIVE_UNAVAILABLE');
+  assert.equal((await send(path + '/quotas', 'GET', undefined, headers).then((res) => res.json())).source, 'unavailable');
+  assert.equal((await send(path + '/requests', 'POST', body, { ...headers, 'idempotency-key': randomUUID() })).status, 503);
+  assert.equal(await database.db.collection('sponsorship_requests').countDocuments({ project_id: projectId }), 1);
+  assert.equal(chain.preflight.mock.calls.length, 0);
+  assert.equal(chain.quotas.mock.calls.length, 0);
+  assert.equal(chain.reserve.mock.calls.length, 1);
+  assert.equal(chain.status.mock.calls.length, 1);
+  assert.equal(chain.broadcast.mock.calls.length, 0);
+});
 
 test('HTTP workflow isolates project API keys, enforces active policy, and revokes credentials', async () => {
   const { chain } = chainBehavior();
   const send = server(chain);
   assert.deepEqual(await send('/health').then((response) => response.json()), { status: 'ok' });
   assert.equal((await send('/projects')).status, 401);
-  assert.equal((await send('/sessions', 'POST', { password: 'wrong' })).status, 401);
+  assert.equal((await send('/sessions', 'POST', account())).status, 401);
   const asOperator = await operator(send);
   assert.equal((await send('/projects', 'POST', { name: 'untrusted origin' }, { ...asOperator, origin: 'https://example.test' })).status, 403);
   const project = await createProject(send, asOperator);

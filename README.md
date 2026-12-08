@@ -13,7 +13,7 @@ SponsorOS is a Track 2 developer toolkit for native gas sponsorship on Pharos At
 
 ## Use SponsorOS
 
-Open the Vercel site and sign in as the operator after configuring Atlas. Create a project, save its policy and issue an API key for a trusted integration. Activate the policy when the project has a verified Atlantic sponsor. [SponsorOS](https://sponsoros-lime.vercel.app)
+Create an account with your email and a password of at least 12 characters. Your dashboard shows your own projects, policies, API keys and activity. Create a project in SponsorHub, save a policy in SponsorFlow and issue a scoped key for your integration. Live policy activation requires a provisioned Atlantic sponsor for your project. [Create an account](https://sponsoros-lime.vercel.app/workspace/signup)
 
 Install the CLI for project administration, preflight, signing and verification. [CLI instructions](packages/cli/README.md) · [SDK guide](SDK_DOCUMENTATION.md) · [Production walkthrough](DEMO_SCRIPT.md)
 

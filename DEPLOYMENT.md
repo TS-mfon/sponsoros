@@ -4,7 +4,9 @@
 
 SponsorOS runs on Vercel at `https://sponsoros-lime.vercel.app`. Use the Next.js framework, Node 26, `apps/web` as Root Directory and include the workspace outside that directory. Install from the workspace root with `MONGOMS_DISABLE_POSTINSTALL=1 npm ci` and run `npm run build:packages --prefix ../.. && npm run build` from the web directory.
 
-Set `MONGODB_URI` as a sensitive production variable with access to `MONGODB_DB` (default `sponsoros`). Configure `SPONSOROS_OPERATOR_PASSWORD` and `CRON_SECRET` as sensitive variables. For a fixed custom HTTPS host, set `SPONSOROS_ORIGIN`. Redeploy after updating secrets, then check `/api/v1/health` and `/api/v1/readiness`.
+Set `MONGODB_URI` as a sensitive production variable with access to `MONGODB_DB` (default `sponsoros`). Set `CRON_SECRET` as a sensitive variable. For a fixed HTTPS host, set `SPONSOROS_ORIGIN`. Redeploy after updating secrets, then check `/api/v1/health` and `/api/v1/readiness`. New users sign up at `/workspace/signup`. MongoDB creates the unique email index at service startup.
+
+Projects from the shared-login release retain their legacy owner in MongoDB. To transfer one, verify the intended owner, revoke old project keys and update that project's `owner_key` to the account ID from `GET /api/v1/session`.
 
 ## Atlantic setup
 
@@ -29,10 +31,10 @@ forge build --root contracts
 npm run deploy:atlantic
 ```
 
-4. Fund the deployed payer through the organizer-verified Registry procedure. Configure its address and the reference app address. Create an operator project, publish a policy, issue a project API key and run the SDK example. Use a verified explicit gas cap for the A/B/C script.
+4. Fund the deployed payer through the organizer-verified Registry procedure. Configure its address and the reference app address. Create a project from your account. Use QuotaGuard's `setProjectLifetimeLimit` to set a positive limit for that project's on-chain key and confirm it on Atlantic. Then set `live_sponsorship: true` on the matching project in MongoDB. This delegates policy and pause writes paid by the managed operator signer, so grant it only to a trusted account. Use a verified explicit gas cap for the A/B/C script.
 
 ```sh
 npm run verify:atlantic
 ```
 
-5. Publish a policy from SponsorFlow and issue a project API key for each trusted integration. Use SponsorSim to check the actual target, calldata and sender. Run `sponsoros verify --live` with the documented arguments for your owned accounts, then check the actual receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)
+5. Publish a policy from SponsorFlow and issue a project API key for each trusted integration. Use SponsorSim to check the actual target, calldata and sender. Run `sponsoros verify --live --project <id> --transaction live-call.json` with your owned accounts, then check the receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)

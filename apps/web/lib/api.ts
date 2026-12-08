@@ -1,4 +1,6 @@
-export type Role = "operator" | "anonymous";
+export type Session =
+  | { role: "operator"; account: { id: string; email: string } }
+  | { role: "anonymous" };
 
 export interface Project {
   id: string;
@@ -7,6 +9,7 @@ export interface Project {
   dappUrl: string | null;
   archived: boolean;
   paused: boolean;
+  liveSponsorship: boolean;
   activeVersion: number | null;
   createdAt: string;
 }

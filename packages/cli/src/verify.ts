@@ -1,29 +1,19 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { CliApi, address, projectPath, record, text } from './api.js';
-import { sender, sponsorKit, transactionRequest } from './sdk.js';
+import { CliApi, accountCredentials, projectPath, record, text } from './api.js';
+import { sponsorKit } from './sdk.js';
+import { type Check, liveOperations, verifyLive } from './verify-live.js';
 
 interface VerificationOptions {
-  password?: string;
   live?: boolean;
+  liveProjectId?: string;
   policy?: Record<string, unknown>;
   transaction?: Record<string, unknown>;
   env: NodeJS.ProcessEnv;
   fetcher?: typeof fetch;
 }
 
-export type Check = { operation: string; status: 'passed' | 'failed' | 'blocked'; detail?: string };
-
 const operator = { auth: 'operator' } as const;
-const liveOperations = [
-  'SponsorFlow activate policy on Atlantic',
-  'QuotaGuard read live allowance',
-  'SponsorSim run live preflight',
-  'SponsorKit prepare and attach native signature',
-  'SponsorKit verify idempotent submission',
-  'SponsorWatch confirm native receipt',
-  'SponsorWatch attribute settled sponsor fee',
-] as const;
 
 const referenceAddress = '0x0873E89858D3B08da1B7Bd63a8846a12FfdB1356';
 const validationTransaction = { sender: referenceAddress, to: referenceAddress, data: '0x1e0cf379', value: '0' };
@@ -61,6 +51,7 @@ function failure(error: unknown) {
 
 export async function verify(api: CliApi, options: VerificationOptions) {
   const checks: Check[] = [];
+  const block = (operation: string, detail: string) => checks.push({ operation, status: 'blocked', detail });
   const run = async (operation: string, action: () => Promise<unknown>): Promise<boolean> => {
     try {
       await action();
@@ -73,7 +64,7 @@ export async function verify(api: CliApi, options: VerificationOptions) {
   };
   const blockLive = (detail: string) => {
     for (const operation of liveOperations) {
-      if (!checks.some((check) => check.operation === operation)) checks.push({ operation, status: 'blocked', detail });
+      if (!checks.some((check) => check.operation === operation)) block(operation, detail);
     }
   };
 
@@ -97,17 +88,24 @@ export async function verify(api: CliApi, options: VerificationOptions) {
   let apiKey: string | undefined;
   let keyId: string | undefined;
   let version: string | undefined;
-  let nativeHash: string | undefined;
+  let nativeHash: string | null | undefined;
+  const liveProjectId = options.live ? options.liveProjectId : undefined;
+  let accountId: string | undefined;
   const verificationId = randomUUID();
-  const signIn = await run('SponsorHub operator sign in', () => api.signIn(text(options.password, 'SPONSOROS_OPERATOR_PASSWORD')));
+  const signIn = await run('SponsorHub account sign in', async () => {
+    const { account } = await api.signIn(accountCredentials(options.env));
+    accountId = account.id;
+  });
   if (!signIn) {
-    blockLive('Operator sign in is required.');
-    return { baseUrl: api.baseUrl, projectId, nativeHash, checks };
+    blockLive('Sign in with your SponsorOS account.');
+    return { baseUrl: api.baseUrl, projectId, liveProjectId, nativeHash, checks };
   }
 
   try {
-    await run('SponsorHub read operator session', async () => {
-      assert.equal(record(await api.request('/session', operator)).role, 'operator');
+    await run('SponsorHub read account session', async () => {
+      const session = record(await api.request('/session', operator));
+      assert.equal(session.role, 'operator');
+      assert.equal(record(session.account).id, accountId);
     });
     await run('SponsorHub create disposable project', async () => {
       const result = record(await api.request('/projects', {
@@ -118,7 +116,7 @@ export async function verify(api: CliApi, options: VerificationOptions) {
     });
     if (!path || !projectId) {
       blockLive('The disposable project could not be created.');
-      return { baseUrl: api.baseUrl, projectId, nativeHash, checks };
+      return { baseUrl: api.baseUrl, projectId, liveProjectId, nativeHash, checks };
     }
     const project = path;
     await run('SponsorHub list projects', async () => {
@@ -206,78 +204,21 @@ export async function verify(api: CliApi, options: VerificationOptions) {
       });
     }
 
+    if (version) {
+      await run('SponsorFlow reject activation for an unprovisioned project', () => expectRejection(
+        () => api.request(project + '/policies/' + version + '/activate', { ...operator, method: 'POST' }), 503,
+      ));
+    }
     if (!liveReady) {
-      if (version) {
-        await run('SponsorFlow reject activation while Atlantic is unavailable', () => expectRejection(
-          () => api.request(project + '/policies/' + version + '/activate', { ...operator, method: 'POST' }), 503,
-        ));
-      }
       blockLive(readinessBlockers || 'Atlantic is unavailable on the target.');
-    } else if (!options.live || !options.policy || !options.transaction ||
-               !options.env.ATLANTIC_SENDER_PRIVATE_KEY || !options.env.SPONSOROS_SPONSOR_ADDRESS) {
-      blockLive('Provide --live, --policy, --transaction, an activated signing wallet and SPONSOROS_SPONSOR_ADDRESS for a real Atlantic run.');
-    } else if (!version || !apiKey) {
-      blockLive('A saved policy and project key are required.');
+    } else if (!options.live || !liveProjectId || !options.transaction || !options.env.ATLANTIC_SENDER_PRIVATE_KEY ||
+        !options.env.SPONSOROS_SPONSOR_ADDRESS) {
+      blockLive('Provide --live, --project with a provisioned test project, --transaction, an activated wallet and SPONSOROS_SPONSOR_ADDRESS.');
     } else {
-      const tx = options.transaction;
-      const transaction = transactionRequest(tx);
-      const account = sender(options.env);
-      const sdk = sponsorKit(api, projectId, apiKey, options.env, options.fetcher);
-      if (address(tx.sender, 'Transaction sender').toLowerCase() !== account.address.toLowerCase()) {
-        blockLive('The transaction sender differs from the configured signing wallet.');
-      } else if (await run(liveOperations[0], async () => {
-        await api.request(project + '/policies/' + version + '/activate', { ...operator, method: 'POST' });
-        const policies = array(record(await api.request(project + '/policies', operator)).policies);
-        const active = policies.find((policy) => String(policy.version) === version);
-        assert.match(String(active?.activationHash), /^0x[a-f0-9]{64}$/i);
-      })) {
-        await run(liveOperations[1], async () => {
-          assert.equal((await sdk.getQuota(account.address)).source, 'onchain');
-        });
-        const allowed = await run(liveOperations[2], async () => {
-          assert.equal((await sdk.checkEligibility({ account, transaction })).eligible, true);
-        });
-        let requestId: string | undefined;
-        const input = { account, transaction, idempotencyKey: randomUUID() };
-        if (allowed) {
-          await run(liveOperations[3], async () => {
-            const request = await sdk.sponsor(input);
-            assert.ok(['submitted', 'submission_pending', 'confirmed'].includes(request.status));
-            requestId = request.id;
-          });
-        }
-        if (requestId) {
-          const id = requestId;
-          await run(liveOperations[4], async () => {
-            assert.equal((await sdk.sponsor(input)).id, id);
-          });
-          let confirmed: Awaited<ReturnType<typeof sdk.getTransaction>> | undefined;
-          await run(liveOperations[5], async () => {
-            const result = await sdk.waitForConfirmation(id);
-            assert.equal(result.status, 'confirmed');
-            const hash = text(result.hash, 'the confirmed transaction hash');
-            assert.match(hash, /^0x[a-f0-9]{64}$/i);
-            assert.equal(record(result.receipt).type, '0x53');
-            nativeHash = hash;
-            confirmed = result;
-          });
-          if (confirmed) {
-            const payer = options.env.SPONSOROS_SPONSOR_ADDRESS;
-            if (!payer || !confirmed.feePayer || !confirmed.feeWei || !confirmed.settlement) {
-              checks.push({ operation: liveOperations[6], status: 'blocked', detail: 'The expected sponsor address and confirmed fee settlement are required.' });
-            } else {
-              const evidence = confirmed;
-              await run(liveOperations[6], async () => {
-                assert.equal(evidence.feePayer?.toLowerCase(), payer.toLowerCase());
-                assert.ok(BigInt(evidence.feeWei!) > 0n);
-              });
-            }
-          }
-        }
-        blockLive('A required live request did not complete.');
-      } else {
-        blockLive('Policy activation did not complete.');
-      }
+      nativeHash = await verifyLive(api, {
+        projectId: liveProjectId, transaction: options.transaction, env: options.env, fetcher: options.fetcher,
+      }, run, block);
+      blockLive('A required Atlantic check did not complete.');
     }
 
     await run('SponsorWatch read filtered activity', async () => {
@@ -290,7 +231,7 @@ export async function verify(api: CliApi, options: VerificationOptions) {
     });
   } catch (error) {
     checks.push({ operation: 'Prepare live verification inputs', status: 'failed', detail: failure(error) });
-    blockLive('Check the live policy, transaction and signer inputs.');
+    blockLive('Check the project, transaction and signer inputs.');
   } finally {
     const project = path;
     const id = keyId;
@@ -311,5 +252,5 @@ export async function verify(api: CliApi, options: VerificationOptions) {
     }
     await run('SponsorHub sign out', () => api.signOut());
   }
-  return { baseUrl: api.baseUrl, projectId, nativeHash, checks };
+  return { baseUrl: api.baseUrl, projectId, liveProjectId, nativeHash, checks };
 }

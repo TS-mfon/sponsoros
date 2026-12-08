@@ -4,12 +4,13 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Braces, FlaskConical, FolderClosed, House, LogOut, Menu, Radar, Shield, SlidersHorizontal, X } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { Brand, EmptyState, Loading, Notice } from "@/components/ui";
-import { apiRequest, type Project, type Readiness, type Role } from "@/lib/api";
+import { apiRequest, type Project, type Readiness, type Session } from "@/lib/api";
 import { errorMessage } from "@/lib/format";
 import { useResource } from "@/lib/use-resource";
 import { type View, viewHref, views } from "@/lib/views";
+import { AccountAccess, type AccessMode } from "./AccountAccess";
 import { Overview } from "./Overview";
 
 function LoadingTool() {
@@ -25,49 +26,14 @@ const Hub = dynamic(() => import("./Hub").then((mod) => mod.Hub), { loading: Loa
 
 const icons = { overview: House, flow: SlidersHorizontal, quota: Shield, watch: Radar, sim: FlaskConical, kit: Braces, hub: FolderClosed };
 
-function SignIn({ sessionError, retry }: { sessionError?: string; retry?: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function signIn(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setError("");
-    setBusy(true);
-    try {
-      const password = new FormData(event.currentTarget).get("password");
-      await apiRequest("/sessions", { method: "POST", body: { password } });
-      window.location.assign("/workspace");
-    } catch (issue) {
-      setError(errorMessage(issue));
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="access-page">
-      <Brand />
-      <main className="access-card panel" id="main-content">
-        <h1>Operator sign-in</h1>
-        <p className="muted">Use your operator password to manage sponsorship projects.</p>
-        {sessionError ? <Notice tone="negative">{sessionError} <button className="text-link" type="button" onClick={retry}>Retry</button></Notice> : null}
-        <form className="stack" onSubmit={signIn}>
-          <label className="field"><span>Operator password</span><input name="password" type="password" autoComplete="current-password" required autoFocus /></label>
-          {error ? <Notice tone="negative">{error}</Notice> : null}
-          <button className="button button-primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-        </form>
-        <Link className="text-link" href="/workspace/kit">Read the SDK guide</Link>
-      </main>
-    </div>
-  );
-}
-
-export function Workspace({ view }: { view: View | "login" }) {
+export function Workspace({ view }: { view: View | AccessMode }) {
   const router = useRouter();
   const search = useSearchParams();
-  const session = useResource<{ role: Role }>("/session");
-  const role = session.data?.role === "operator" ? "operator" : "anonymous";
-  const readiness = useResource<Readiness>(view !== "login" ? "/readiness" : null);
-  const projects = useResource<{ projects: Project[] }>(role !== "anonymous" ? "/projects" : null);
+  const session = useResource<Session>("/session");
+  const account = session.data?.role === "operator" ? session.data.account : undefined;
+  const accessView = view === "login" || view === "signup";
+  const readiness = useResource<Readiness>(account && view === "overview" ? "/readiness" : null);
+  const projects = useResource<{ projects: Project[] }>(account && !accessView ? "/projects" : null);
   const items = projects.data?.projects ?? [];
   const requested = search.get("project");
   const project = requested ? items.find((item) => item.id === requested) : items.find((item) => !item.archived) ?? items[0];
@@ -80,24 +46,31 @@ export function Workspace({ view }: { view: View | "login" }) {
     setSigningOut(true);
     try {
       await apiRequest("/sessions", { method: "DELETE" });
-      window.location.assign("/");
+      window.location.replace("/");
     } catch (issue) {
       setSignOutError(errorMessage(issue));
       setSigningOut(false);
     }
   }
 
-  if (view === "login") {
-    if (role === "operator") {
-      return <div className="access-page"><Brand /><main id="main-content" className="access-card panel"><h1>Operator session active</h1><Link className="button button-primary" href="/workspace">Continue to workspace</Link></main></div>;
-    }
-    return <SignIn />;
-  }
-
   if (session.loading && view !== "kit") return <main className="workspace-loading" id="main-content"><Loading>Opening workspace</Loading></main>;
 
-  if (role === "anonymous" && view !== "kit") {
-    return <SignIn sessionError={session.error} retry={session.refresh} />;
+  if (accessView && account) {
+    return (
+      <div className="access-page">
+        <Brand />
+        <main id="main-content" className="access-card panel">
+          <h1>You’re signed in</h1>
+          <p className="muted breakable">{account.email}</p>
+          <Link className="button button-primary" href="/workspace">Continue to workspace</Link>
+        </main>
+      </div>
+    );
+  }
+
+  if (accessView || (!account && view !== "kit")) {
+    const mode = view === "signup" || view === "overview" ? "signup" : "login";
+    return <AccountAccess key={mode} mode={mode} sessionError={session.error} retry={session.refresh} />;
   }
 
   const nav = views.find((item) => item.id === view);
@@ -128,7 +101,7 @@ export function Workspace({ view }: { view: View | "login" }) {
       </EmptyState>
     );
     if (view === "overview") return <Overview project={project} readiness={readiness.data} readinessError={readiness.error} onRefresh={readiness.refresh} />;
-    if (view === "hub") return <Hub key={project?.id ?? "new"} project={project} projects={items} role={role} onSelect={projectChanged} onSave={projectSaved} />;
+    if (view === "hub") return <Hub key={project?.id ?? "new"} project={project} projects={items} onSelect={projectChanged} onSave={projectSaved} />;
     if (!project) {
       return (
         <EmptyState title="Create a project to continue" action={<Link className="button button-primary" href={viewHref("hub")}>Open SponsorHub</Link>}>
@@ -155,7 +128,7 @@ export function Workspace({ view }: { view: View | "login" }) {
       <aside className={"sidebar" + (menuOpen ? " sidebar-open" : "")} id="workspace-navigation">
         <div className="sidebar-brand"><Brand /></div>
         <nav className="tool-navigation" aria-label="Workspace tools">
-          {views.filter((item) => role !== "anonymous" || item.id === "kit").map((item) => {
+          {views.filter((item) => account || item.id === "kit").map((item) => {
             const Icon = icons[item.id];
             return (
               <Link className="tool-link" aria-current={view === item.id ? "page" : undefined} key={item.id} href={viewHref(item.id, project?.id)} onClick={() => setMenuOpen(false)}>
@@ -166,8 +139,16 @@ export function Workspace({ view }: { view: View | "login" }) {
           })}
         </nav>
         <div className="sidebar-bottom">
-          {role === "anonymous" ? <Link className="text-link" href="/workspace">Open workspace</Link> : (
-            <button className="button button-quiet" type="button" onClick={signOut} disabled={signingOut}><LogOut size={16} aria-hidden="true" /> {signingOut ? "Ending session…" : "Sign out"}</button>
+          {account ? (
+            <>
+              <p className="muted small breakable">{account.email}</p>
+              <button className="button button-quiet" type="button" onClick={signOut} disabled={signingOut}><LogOut size={16} aria-hidden="true" /> {signingOut ? "Ending session…" : "Sign out"}</button>
+            </>
+          ) : (
+            <>
+              <Link className="button button-primary" href="/workspace/signup">Create account</Link>
+              <Link className="text-link" href="/workspace/login">Sign in</Link>
+            </>
           )}
           {signOutError ? <Notice tone="negative">{signOutError}</Notice> : null}
         </div>

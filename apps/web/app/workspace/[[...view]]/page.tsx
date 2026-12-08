@@ -11,7 +11,8 @@ interface PageProps {
 
 function getView(segments: string[] = []) {
   if (segments.length > 1) notFound();
-  if (segments[0] === "login") return { id: "login" as const, name: "Operator sign-in" };
+  if (segments[0] === "login") return { id: "login" as const, name: "Sign in" };
+  if (segments[0] === "signup") return { id: "signup" as const, name: "Create an account" };
   return views.find(({ id }) => id === (segments[0] ?? "overview")) ?? notFound();
 }
 

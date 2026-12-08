@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { authenticateAccount, createAccount, loginInput, signupInput } from './accounts.js';
 import { activity, activityInput } from './activity.js';
-import { clearSession, createSession, type Actor, matchesPassword, newApiKey, rateLimit, readActor } from './auth.js';
+import { authClientBucket, clearSession, createSession, digest, type Actor, matchesPassword, newApiKey, rateLimit, readActor } from './auth.js';
 import { type ChainAdapter, type Hex, ServiceError } from './chain.js';
 import { audit, initializeDatabase, withLock, type Database } from './database.js';
 import { errorResponse, json, noContent, notFound, readBody, sameOrigin } from './http.js';
@@ -11,13 +12,12 @@ import { acceptSignature, eligibility, preparationView, prepareRequest, quotas, 
 export interface ServiceOptions {
   db: Database;
   origin?: string;
-  operatorPassword?: string;
+  trustVercelIp?: boolean;
   chain?: ChainAdapter | null;
   reconcileSecret?: string;
 }
 
 type SessionActor = Exclude<Actor, { role: 'api' }>;
-const loginBody = z.object({ password: z.string().min(1).max(512) }).strict();
 const policyBody = z.object({ policy: policySchema }).strict();
 const transactionBody = z.object({ transaction: transactionSchema }).strict();
 const hex32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/).transform((value) => value.toLowerCase() as Hex);
@@ -53,7 +53,7 @@ function keyView(record: KeyRecord) {
 }
 
 export function createService(options: ServiceOptions) {
-  const { db, origin, operatorPassword } = options;
+  const { db, origin } = options;
   const chain = options.chain ?? undefined;
   let readiness: Promise<void> | undefined;
 
@@ -73,20 +73,23 @@ export function createService(options: ServiceOptions) {
     return {
       network: 'pharos-atlantic', chainId: 688689,
       live: !!chain?.enabled,
-      operatorAvailable: Boolean(operatorPassword),
+      operatorAvailable: true,
       blockers: chain?.enabled ? (chain.blockers ?? []) : (chain?.blockers?.length ? chain.blockers : ['Atlantic sponsorship configuration is unavailable.']),
     };
   }
 
-  async function login(request: Request) {
+  async function openSession(request: Request, signup: boolean) {
     sameOrigin(request, origin);
-    await rateLimit(db, 'login', 20, 60);
-    if (!operatorPassword) throw new ServiceError(503, 'OPERATOR_UNAVAILABLE', 'This deployment has no operator login configured.');
-    const { password } = await readBody(request, loginBody);
-    if (!matchesPassword(password, operatorPassword)) throw new ServiceError(401, 'INVALID_CREDENTIALS', 'The operator password is invalid.');
-    const session = await createSession(db, 'operator', secureCookie(request));
-    await audit(db, 'operator', 'session.created', null);
-    return json({ role: 'operator' }, 201, { 'Set-Cookie': session.cookie });
+    const scope = signup ? 'accounts.signup' : 'accounts.login';
+    const client = authClientBucket(request, options.trustVercelIp === true);
+    await rateLimit(db, `${scope}.ip.${client}`, signup ? 20 : 30, 60);
+    const input = await readBody(request, signup ? signupInput : loginInput);
+    await rateLimit(db, scope, signup ? 100 : 240, 60);
+    if (!signup) await rateLimit(db, `${scope}.email.${digest(input.email)}`, 12, 60);
+    const account = signup ? await createAccount(db, input) : await authenticateAccount(db, input);
+    const cookie = await createSession(db, account.id, secureCookie(request));
+    await audit(db, account.id, signup ? 'account.created' : 'session.created', null);
+    return json({ role: 'operator', account }, 201, { 'Set-Cookie': cookie });
   }
 
   async function keys(request: Request, project: ProjectRow, action: string | undefined, actor: Actor) {
@@ -106,7 +109,7 @@ export function createService(options: ServiceOptions) {
           prefix: credential.prefix, created_at: new Date(), revoked_at: null,
         };
         await db.collection<KeyRecord>('api_keys').insertOne(record);
-        await audit(db, 'operator', 'api_key.created', project.id, { keyId: record.id });
+        await audit(db, actor.id, 'api_key.created', project.id, { keyId: record.id });
         return keyView(record);
       });
       return json({ key, secret: credential.secret }, 201);
@@ -117,7 +120,7 @@ export function createService(options: ServiceOptions) {
       const result = await keys.updateOne(
         { project_id: project.id, id: keyId, revoked_at: null }, { $set: { revoked_at: new Date() } },
       );
-      if (result.matchedCount) await audit(db, 'operator', 'api_key.revoked', project.id, { keyId });
+      if (result.matchedCount) await audit(db, actor.id, 'api_key.revoked', project.id, { keyId });
       else if (!await keys.findOne({ project_id: project.id, id: keyId })) {
         throw new ServiceError(404, 'KEY_NOT_FOUND', 'The project key was not found.');
       }
@@ -137,18 +140,18 @@ export function createService(options: ServiceOptions) {
       const { policy } = await readBody(request, policyBody);
       const inserted = await withLock(db, 'project:' + project.id, async () => {
         requireWritable(await findProject(db, project.id));
-        return insertPolicy(db, owner.role, project.id, policy);
+        return insertPolicy(db, owner.id, project.id, policy);
       });
       return json({ version: policyView(inserted) }, 201);
     }
     if (request.method === 'POST' && version && action === 'activate') {
       const selected = z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().int().max(2_147_483_647)).parse(version);
-      return json({ project: await activatePolicy(db, owner.role, project.id, selected, chain) });
+      return json({ project: await activatePolicy(db, owner.id, project.id, selected, chain) });
     }
     return notFound();
   }
 
-  async function requests(request: Request, project: ProjectRow, segments: string[], actor: Actor) {
+  async function requests(request: Request, project: ProjectRow, segments: string[]) {
     const [id, action] = segments;
     if (request.method === 'POST' && !id) {
       requireWritable(project);
@@ -158,15 +161,14 @@ export function createService(options: ServiceOptions) {
     }
     if (!id) return notFound();
     const requestId = z.uuid().parse(id);
+    const projectChain = project.live_sponsorship === true ? chain : undefined;
     if (request.method === 'GET' && !action) {
-      const record = await requestById(db, project.id, requestId, { funding: actor.role === 'operator' });
-      return json({ request: requestView(await refreshStatus(db, record, chain), project.id) });
+      const record = await requestById(db, project.id, requestId);
+      return json({ request: requestView(await refreshStatus(db, record, projectChain)) });
     }
     if (request.method === 'POST' && action === 'signature') {
-      requireWritable(project);
-      if (project.paused) throw new ServiceError(409, 'PROJECT_PAUSED', 'Sponsorship is paused for this project.');
       const { signature } = await readBody(request, signatureBody);
-      return json({ request: requestView(await acceptSignature(db, project.id, requestId, signature, chain)) }, 202);
+      return json({ request: requestView(await acceptSignature(db, project.id, requestId, signature, projectChain)) }, 202);
     }
     return notFound();
   }
@@ -178,7 +180,7 @@ export function createService(options: ServiceOptions) {
       if (request.method === 'POST') {
         const owner = sessionActor(actor);
         const input = await readBody(request, projectSchema);
-        const project = await insertProject(db, owner.role, owner.ownerKey, input);
+        const project = await insertProject(db, owner.id, input);
         return json({ project: projectView(project) }, 201);
       }
       return notFound();
@@ -188,10 +190,10 @@ export function createService(options: ServiceOptions) {
     if (!section && request.method === 'PATCH') {
       const owner = sessionActor(actor);
       const delta = await readBody(request, projectPatch);
-      return json({ project: await updateProject(db, owner.role, project.id, delta, chain) });
+      return json({ project: await updateProject(db, owner.id, project.id, delta, chain) });
     }
     if (section === 'policies' && rest.length <= 2) return policies(request, project, rest, actor);
-    if (section === 'requests' && rest.length <= 2) return requests(request, project, rest, actor);
+    if (section === 'requests' && rest.length <= 2) return requests(request, project, rest);
     if (section === 'keys' && rest.length <= 1) return keys(request, project, rest[0], actor);
     if (rest.length) return notFound();
     if (section === 'quotas' && request.method === 'GET') {
@@ -205,7 +207,7 @@ export function createService(options: ServiceOptions) {
     if (section === 'pause' && request.method === 'POST') {
       const owner = sessionActor(actor);
       const { paused } = await readBody(request, z.object({ paused: z.boolean() }).strict());
-      return json({ project: await pauseProject(db, owner.role, project.id, paused, chain) });
+      return json({ project: await pauseProject(db, owner.id, project.id, paused, chain) });
     }
     if (section === 'audit' && request.method === 'GET') {
       sessionActor(actor);
@@ -242,14 +244,19 @@ export function createService(options: ServiceOptions) {
         return json({ status: 'ok' });
       }
       await initialize();
-      if (request.method === 'POST' && path === 'sessions') return await login(request);
+      if (request.method === 'POST' && path === 'accounts') return await openSession(request, true);
+      if (request.method === 'POST' && path === 'sessions') return await openSession(request, false);
       const actor = await readActor(db, request);
       const mutating = request.method !== 'GET' && request.method !== 'HEAD';
       if (mutating && actor?.role !== 'api') sameOrigin(request, origin);
       if (request.method === 'DELETE' && path === 'sessions') {
         return noContent({ 'Set-Cookie': await clearSession(db, request, secureCookie(request)) });
       }
-      if (request.method === 'GET' && path === 'session') return json({ role: actor?.role ?? 'anonymous' });
+      if (request.method === 'GET' && path === 'session') {
+        return json(actor?.role === 'operator'
+          ? { role: actor.role, account: { id: actor.id, email: actor.email } }
+          : { role: actor?.role ?? 'anonymous' });
+      }
       const user = authenticated(actor);
       await rateLimit(db, `actor.${user.id}`, 240, 60);
       if (request.method === 'GET' && path === 'activity') return json(await activity(db, sessionActor(user), activityInput(url), chain));

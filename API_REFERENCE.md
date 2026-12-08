@@ -5,9 +5,10 @@ All routes are below `/api/v1`. JSON write requests use `Content-Type: applicati
 | Method and path | Request or purpose |
 | --- | --- |
 | GET `/health` | Database-backed health check. |
-| GET `/readiness` | Operator, live and demo capabilities with provisioning gaps. |
-| GET `/session` | Current role. |
-| POST / DELETE `/sessions` | Sign in with `{ "password": "…" }` or clear the session. |
+| GET `/readiness` | Account access and deployment-level Atlantic provisioning status. |
+| POST `/accounts` | Create an account and sign in with `{ "email": "…", "password": "…" }`. |
+| GET `/session` | Current role and, for an operator session, its account profile. |
+| POST / DELETE `/sessions` | Sign in with `{ "email": "…", "password": "…" }` or clear the session. |
 | GET `/reconcile` | Process pending chain observations with the Vercel Cron bearer secret. |
 | GET / POST `/projects` | List projects or create with `name`, optional `description` and `dappUrl`. |
 | GET / PATCH `/projects/{id}` | Read or update project details. Set `archived` to archive a project. |
@@ -20,7 +21,11 @@ All routes are below `/api/v1`. JSON write requests use `Content-Type: applicati
 | GET `/activity` | Receipt records and totals. Filters include `project`, `wallet`, `contract`, `status`, `from`, `to` and `cursor`. |
 | GET `/projects/{id}/audit` | Project audit records for the session owner. |
 
+Signup and sign-in return HTTP 201 with `{ role: "operator", account: { id, email } }` and an HttpOnly cookie. Signup requires a password of 12–128 characters. An existing normalized email returns `ACCOUNT_EXISTS`. Invalid sign-in credentials return `INVALID_CREDENTIALS`. Operator sessions see their own projects. Project API keys access a single project and remain separate from account credentials.
+
 ## Native sponsorship
+
+`project.liveSponsorship` indicates provisioning for the hosted payer. Live execution also requires deployment readiness and a published policy. New projects can configure draft policies and API keys immediately.
 
 `POST /projects/{id}/eligibility` accepts `{ transaction: { sender, to, data, value, gasLimit?, maxFeePerGas?, maxPriorityFeePerGas? } }`. The response includes `eligible`, `code`, `message` and optional evidence. Gas and amount fields use unsigned decimal strings.
 
