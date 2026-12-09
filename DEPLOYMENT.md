@@ -10,7 +10,7 @@ Projects from the shared-login release retain their legacy owner in MongoDB. To 
 
 ## Atlantic setup
 
-1. Register your own A/B/C addresses through the campaign and obtain the organizer's activation and sponsor provisioning details. Use an authorized dedicated Atlantic RPC. Record the address activation and initial balances from that endpoint. [Registration](https://forms.gle/7hU3vY5B9r3NMEKi7)
+1. Set `ATLANTIC_RPC_URL` to an Atlantic HTTPS endpoint. Pharos’s public RPC supports contract deployment and low-volume reads and writes. Use a dedicated Atlantic RPC for the campaign boundary run. Register your own A/B/C addresses and obtain the organizer’s activation and Sponsor Registry instructions. [Atlantic RPC](https://docs.pharos.xyz/getting-started/network/atlantic-testnet.md) · [Registration](https://forms.gle/7hU3vY5B9r3NMEKi7)
 2. Set the live settings in a secure server environment. Start from `.env.example`. `SPONSOROS_PROVISIONING` is a JSON descriptor based on the published procedures for your deployment, with these fields.
 
 | Field | Required input |
@@ -23,7 +23,7 @@ Projects from the shared-login release retain their legacy owner in MongoDB. To 
 
 If the organizer supplies a different read interface, implement it at the provisioning adapter and verify it on Atlantic before enabling the live runtime.
 
-3. Compile and deploy the owned contract pair. The deploy command writes addresses and receipt hashes under `evidence/`.
+3. Compile and deploy the owned contract pair with a funded operator wallet. The deploy command checks chain ID and gas exposure, records transaction hashes as they are submitted, and resumes those hashes on retry. Set `SPONSOROS_SPONSOR_ADDRESS` and `SPONSOROS_REFERENCE_APP` from the confirmed addresses. [Deployment evidence](evidence/atlantic-deployment.json)
 
 ```sh
 npm run build:packages
@@ -37,7 +37,7 @@ npm run deploy:atlantic
 npm run verify:atlantic
 ```
 
-5. Use **Publish policy** in SponsorFlow. The deployment checks the vault and confirmed project allocation before signing. The scheduled publication worker can retry queued requests. Use **Check publication** for an immediate retry. After the version is active, use SponsorSim to check the actual target, calldata and sender. Run `sponsoros verify --live --project <id> --transaction live-call.json` with your owned accounts, then check the receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)
+5. Use **Save and activate** or **Activate saved version** in SponsorFlow. The deployment checks the vault and the project's confirmed allocation before signing. Use **Check publication** to check an already submitted transaction. After the version is active, use SponsorSim to check the target, calldata and sender. Run `sponsoros verify --live --project <id> --transaction live-call.json` with your owned accounts, then check the receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)
 
 Hosted operators can queue a specific version on behalf of a project at `POST /api/v1/publish-policies`. Use the project's delegated bearer key, `CRON_SECRET` in the `X-SponsorOS-Operations-Key` header and a JSON body with the exact `projectId` and `version`. The route records the request for the project and the action appears in its audit history. Keep both credentials in your secret manager.
 

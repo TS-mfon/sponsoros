@@ -1,0 +1,22 @@
+{
+  "chainId": 688689,
+  "guard": "0xd5a8a397ab04f6ddb253cd1f0db4de46f490a8d4",
+  "projectKey": "0x15a762422b88caa707a2bdf5729a6e96722b79b66b6c6f345adc8fc0314ee36e",
+  "policyVersion": 2,
+  "limit": "4",
+  "issuer": "0xc2784dF19d058621486d66F433440Da840461667",
+  "transactions": {
+    "issuerFunding": {
+      "hash": "0xbf9747be55c0a422953c30fc2939b94d2dd342d1e7af2631c25b4286e36c1f46",
+      "blockNumber": "34220455",
+      "blockHash": "0x9639fe18cf68ea3c69cf48393d24148032898751674cb43ac8f60efdb51a2cce",
+      "explorerUrl": "https://atlantic.pharosscan.xyz/tx/0xbf9747be55c0a422953c30fc2939b94d2dd342d1e7af2631c25b4286e36c1f46"
+    },
+    "allocation": {
+      "hash": "0xc3cce8a2afbeb8de2adbd74737d380c56098d123332527388db4a52d79c11be7",
+      "blockNumber": "34220466",
+      "blockHash": "0x186c56d461410aab59ab9fdc6142559156b2beea0c4a1bdb4936b7b69fe29962",
+      "explorerUrl": "https://atlantic.pharosscan.xyz/tx/0xc3cce8a2afbeb8de2adbd74737d380c56098d123332527388db4a52d79c11be7"
+    }
+  }
+}

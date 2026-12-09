@@ -68,10 +68,17 @@ export function parseAddress(value: string | undefined): Address {
   return parsed;
 }
 
-export function parseDedicatedRpc(value: string | undefined): string {
+export function parseAtlanticRpc(value: string | undefined): string {
   const url = new URL(value ?? '');
-  if (url.protocol !== 'https:' || url.hostname.endsWith('dplabs-internal.com') ||
-      url.username || url.password || url.hash) {
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
+    throw new Error('Provide an Atlantic HTTPS RPC URL.');
+  }
+  return url.href;
+}
+
+export function parseDedicatedRpc(value: string | undefined): string {
+  const url = new URL(parseAtlanticRpc(value));
+  if (url.hostname === 'dplabs-internal.com' || url.hostname.endsWith('.dplabs-internal.com')) {
     throw new Error('Provide a dedicated Atlantic HTTPS RPC URL.');
   }
   return url.href;

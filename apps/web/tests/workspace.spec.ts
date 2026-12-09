@@ -99,25 +99,49 @@ test("creates private workspaces and restores the original workspace after signi
   await expect(page.getByLabel("Project name")).toHaveValue(project.name);
 });
 
-test("creates a real project, saves a policy and checks a transaction", async ({ page }) => {
+test("validates and saves a draft without queuing publication, then previews a transaction", async ({ page }) => {
   await page.goto("/workspace/signup");
   await createAccount(page);
-  await createProject(page);
+  const project = await createProject(page);
+  const projectPath = "/api/v1/projects/" + project.id;
   const tools = page.getByRole("navigation", { name: "Workspace tools" });
 
   await tools.getByRole("link", { name: "SponsorFlow Policies" }).click();
+  const readiness = await (await page.request.get("/api/v1/readiness")).json();
+  const liveActivation = page.getByRole("button", { name: "Save and activate" });
+  await expect(liveActivation).toBeVisible();
+  if (!readiness.live) {
+    await expect(liveActivation).toBeDisabled();
+    await expect(page.getByText("Live activation is unavailable.", { exact: false })).toBeVisible();
+  }
   await page.getByLabel("Wallet allowlist").fill(wallet);
   await page.getByRole("button", { name: "Use test call", exact: true }).click();
   await expect(page.getByLabel(/Contract address/).first()).toHaveValue(target);
   await expect(page.getByLabel(/Function selector/).first()).toHaveValue(selector);
   await page.getByRole("button", { name: "Validate policy" }).click();
   await expect(page.getByText("Policy validation passed.")).toBeVisible();
-  await page.getByRole("button", { name: "Save policy version" }).click();
-  await expect(page.getByText("Policy version 1 saved.")).toBeVisible();
-  await page.getByRole("button", { name: "Publish policy", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Publication requested for version 1" })).toBeVisible();
+  expect(await (await page.request.get(projectPath + "/policies")).json()).toEqual({ policies: [] });
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page.getByText("Policy version 1 saved as a draft.")).toBeVisible();
+  expect(await (await page.request.get(projectPath)).json()).toMatchObject({
+    project: { activeVersion: null, pendingPolicyVersion: null },
+  });
+  expect(await (await page.request.get(projectPath + "/policies")).json()).toMatchObject({
+    policies: [{ version: 1, activationHash: null, submissionHash: null }],
+  });
+  if (!readiness.live) {
+    const unavailable = await page.request.post(projectPath + "/policies/1/activate", {
+      headers: { origin: new URL(page.url()).origin },
+    });
+    expect(unavailable.status()).toBe(503);
+    expect(await unavailable.json()).toMatchObject({ error: { code: "LIVE_UNAVAILABLE" } });
+    expect(await (await page.request.get(projectPath)).json()).toMatchObject({
+      project: { activeVersion: null, pendingPolicyVersion: null },
+    });
+  }
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Publication requested for version 1" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Activate version 1" })).toBeVisible();
+  if (!readiness.live) await expect(page.getByRole("button", { name: "Activate saved version" })).toBeDisabled();
   await page.getByRole("link", { name: "Preview saved rules" }).click();
   await page.getByRole("button", { name: "Load saved call" }).click();
   await expect(page.getByLabel("Sender address")).toHaveValue(wallet);
@@ -143,6 +167,39 @@ test("creates a real project, saves a policy and checks a transaction", async ({
 
   await tools.getByRole("link", { name: "SponsorWatch Transactions" }).click();
   await expect(page.getByText("No activity for this project")).toBeVisible();
+});
+
+test("checks and cancels an existing publication queue entry without changing its draft", async ({ page }) => {
+  const readiness = await (await page.request.get("/api/v1/readiness")).json();
+  test.skip(readiness.live, "The legacy queue fixture requires an unavailable live provider.");
+  await page.goto("/workspace/signup");
+  await createAccount(page);
+  const project = await createProject(page);
+  const projectPath = "/api/v1/projects/" + project.id;
+  await page.getByRole("navigation", { name: "Workspace tools" }).getByRole("link", { name: "SponsorFlow Policies" }).click();
+  await page.getByLabel("Wallet allowlist").fill(wallet);
+  await page.getByRole("button", { name: "Use test call", exact: true }).click();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page.getByText("Policy version 1 saved as a draft.")).toBeVisible();
+  const headers = { origin: new URL(page.url()).origin };
+  const { policies } = await (await page.request.get(projectPath + "/policies")).json();
+  const saved = await page.request.post(projectPath + "/policies", { headers, data: { policy: policies[0].policy } });
+  expect(saved.status()).toBe(201);
+  const queued = await page.request.post(projectPath + "/policies/2/publish", { headers });
+  expect(queued.status()).toBe(202);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Publication requested for version 2" })).toBeVisible();
+  await page.getByRole("button", { name: "Check publication" }).click();
+  await expect(page.getByText("Version 2 is queued.", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel request" }).click();
+  await expect(page.getByText("Publication request cancelled. The draft is saved.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Activate version 2" })).toBeVisible();
+  expect(await (await page.request.get(projectPath)).json()).toMatchObject({
+    project: { activeVersion: null, pendingPolicyVersion: null },
+  });
+  expect(await (await page.request.get(projectPath + "/policies")).json()).toMatchObject({
+    policies: [{ version: 2, activationHash: null, submissionHash: null }, { version: 1, activationHash: null, submissionHash: null }],
+  });
 });
 
 test("serves the installable SDK from the integration guide", async ({ page }) => {

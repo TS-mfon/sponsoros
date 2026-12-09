@@ -205,9 +205,13 @@ export async function verify(api: CliApi, options: VerificationOptions) {
     }
 
     if (version) {
-      await run('SponsorFlow reject activation for an unprovisioned project', () => expectRejection(
-        () => api.request(project + '/policies/' + version + '/activate', { ...operator, method: 'POST' }), 503,
-      ));
+      await run('SponsorFlow reject activation for an unprovisioned project', async () => {
+        const activate = () => api.request(project + '/policies/' + version + '/activate', { ...operator, method: 'POST' });
+        await assert.rejects(activate, (error: Error & { status?: number; code?: string }) =>
+          (error.status === 503 && error.code === 'LIVE_UNAVAILABLE') ||
+          (error.status === 422 && (error.code === 'PROJECT_FUNDING_REQUIRED' || error.code === 'POOL_UNAVAILABLE')),
+        );
+      });
     }
     if (!liveReady) {
       blockLive(readinessBlockers || 'Atlantic is unavailable on the target.');

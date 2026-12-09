@@ -1,5 +1,13 @@
 # SponsorOS test report
 
+## Atlantic deployment and direct policy activation
+
+December 9, 2026. QuotaGuard and PositiveCounter deployed through Pharos’s public Atlantic RPC on chain `688689`. Both receipts passed the three-confirmation check, and the transaction inputs matched the compiled deployments. The deployed guard reported the configured operator and issuer and supported the eight-field `willPay` selector. A separate confirmed owner transaction allocated four slots for the version 2 project, matching its saved weekly request limit. The issuer received `0.001 PHRS` and the operator held `0.006340715 PHRS` after deployment and allocation. [Deployment receipts](evidence/atlantic-deployment.json) · [Funding and allocation receipts](evidence/atlantic-project-allocation.json)
+
+SponsorFlow validates and saves a specific version before requesting immediate activation. Browser checks confirmed validation and draft saving leave the queue empty, and existing queued requests can be checked and canceled. Service fixtures verified confirmed activation, funding rejection with a draft retained, and polling a recorded publication hash without signing again. All ten hosted Playwright checks, 84 TypeScript tests, six wire tests and 17 Foundry tests passed. SDK and service line coverage was 92.73%. The CLI verifier now recognizes missing-allocation denials under the direct activation flow. The test MongoDB dependency was upgraded to 12.0.0 and the audit reported zero findings after the upgrade. [Release verification output](evidence/tests/atlantic-activation-release.txt)
+
+Production readiness identifies the verified activation, Registry and settlement configuration as the remaining setup dependency. Policy v2 is queued pending those settings and the confirmed vault deposit. The receipts in this release document deployments and allocation. The native sponsorship boundary run still awaits on-chain evidence. [Live readiness](https://sponsoros-lime.vercel.app/api/v1/readiness) · [Submission evidence](SUBMISSION_PROOF.md)
+
 ## Workspace tour, protocol guide and admission reporting
 
 December 9, 2026. The Vercel production build passed all nine Playwright checks, including tour replay with a delayed project list, keyboard and hover help, reduced-motion touch use, private workspace isolation and SponsorWatch receipt display. The final release passed type checking, 80 TypeScript tests, six wire codec tests and 17 Foundry tests. SDK and service line coverage reached 92.86%. [Release verification output](evidence/tests/workspace-guidance-release.txt)

@@ -2,7 +2,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { describe, expect, it } from 'vitest';
 import { senderDigest } from '@sponsoros/pharos-wire';
 import { assembleNative, atlanticFromEnvironment } from '../src/atlantic.js';
-import { parseDedicatedRpc, parseProvisioning } from '../src/provisioning.js';
+import { parseAtlanticRpc, parseDedicatedRpc, parseProvisioning } from '../src/provisioning.js';
 import { observeAtlantic } from '../src/settlement.js';
 import type { SettlementReader } from '../src/settlement.js';
 import type { NativeTransaction } from '../src/chain.js';
@@ -54,6 +54,15 @@ describe('Atlantic wire and observation', () => {
       activation: { address: payer, abi: 'function mutate(address) returns (bool)' },
       vault: { address: payer, abi: 'function locked(address) view returns (uint256)', minimumLockedBalanceWei: '1' },
     }))).toThrow();
+  });
+
+  it('accepts the official public Atlantic endpoint for the hosted adapter and deployment', () => {
+    const publicRpc = 'https://atlantic.dplabs-internal.com';
+    expect(parseAtlanticRpc(publicRpc)).toBe(publicRpc + '/');
+    expect(() => parseAtlanticRpc('http://atlantic.dplabs-internal.com')).toThrow();
+    expect(() => parseAtlanticRpc('https://user:secret@atlantic.dplabs-internal.com')).toThrow();
+    expect(() => parseDedicatedRpc(publicRpc)).toThrow();
+    expect(atlanticFromEnvironment({ ATLANTIC_RPC_URL: publicRpc }).blockers).not.toContain('Configure an Atlantic HTTPS RPC.');
   });
 
   it('assigns fees only after the native receipt, balance and vault agree', async () => {

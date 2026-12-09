@@ -37,7 +37,7 @@ Project API key creation returns `{ key, secret }` once. `key` contains `id`, `n
 | POST `/projects/{id}/policies/{version}/preview` | Owner session or project key | Evaluate `{ transaction }` against the saved version. Returns `200 { mode: "draft", version, eligibility }`. |
 | POST `/projects/{id}/policies/{version}/publish` | Owner session | Request publication or recheck the same request. Returns `202 { state: "queued", project }` or `200 { state: "active", project }`. |
 | DELETE `/projects/{id}/policies/{version}/publish` | Owner session | Cancel a matching queued request before submission. Returns `200 { project }`. |
-| POST `/projects/{id}/policies/{version}/activate` | Owner session | Direct activation for an already provisioned project. Returns `200 { project }` after confirmation. Use `/publish` to request or retry queued publication. |
+| POST `/projects/{id}/policies/{version}/activate` | Owner session | Verify the sponsor pool and this project's confirmed allocation, then publish the saved version immediately. Returns `200 { project }` after confirmation. |
 | POST `/projects/{id}/pause` | Owner session | Provide `{ paused: boolean }`. Returns `200 { project }` after changing the pause state. |
 | GET `/projects/{id}/keys` | Owner session | `200 { keys }` with key metadata. |
 | POST `/projects/{id}/keys` | Owner session | Provide `{ name }`. Returns `201 { key, secret }`. |
@@ -72,7 +72,7 @@ A `Policy` contains the following fields.
 | `dailyBudgetWei`, `weeklyBudgetWei` | Positive unsigned decimal strings for wei. The weekly budget covers the daily budget. |
 | `maxGas`, `maxFeePerGasWei` | Unsigned decimal strings fitting uint64. Minimum gas is `21000`. Minimum max fee is `1` wei. |
 
-Queued publication persists the desired version while the deployment, project funding or confirmation is pending. Repeating `POST .../publish` for that same version rechecks the same publication. If a publication hash was submitted, the service checks that transaction before superseding or cancelling the request. Only a successful confirmed policy transaction whose call matches the saved version updates `activeVersion`. The existing published version governs live sponsorship until a newer version is confirmed. [Policy schema](packages/service/src/policy.ts) · [Publication state](packages/service/src/projects.ts) · [Atlantic publication](packages/service/src/atlantic.ts)
+The workspace validates and saves with `POST .../policies` and publishes the returned version with `POST .../activate`. If the provider or project funding check fails, the saved version remains a draft. After submission the service stores `submissionHash`. A confirmation timeout returns `PUBLICATION_PENDING`, and retrying the same version checks that transaction. `POST .../publish` remains available for callers explicitly requesting queued publication. Only a successful confirmed transaction whose call matches the saved version updates `activeVersion`. [Policy schema](packages/service/src/policy.ts) · [Publication state](packages/service/src/projects.ts) · [Atlantic publication](packages/service/src/atlantic.ts)
 
 ## Preview, eligibility and quota
 

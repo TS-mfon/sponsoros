@@ -9,9 +9,9 @@ SponsorOS is a Track 2 developer toolkit for native gas sponsorship on Pharos At
 Anyone can create an account. The dashboard, projects, keys and activity are private to the account. Open **Site tour** for a guided walkthrough or use the **About** control on each workspace page for help. The following checks use a real project and a saved policy through the hosted API.
 
 1. Create an account and open **SponsorHub**. Create a project and issue a project API key. Copy its project UUID and API key for the SDK. [Create an account](https://sponsoros-lime.vercel.app/workspace/signup)
-2. In **SponsorFlow**, enable sponsorship in the draft. Allowlist an Atlantic wallet you control and add the following target and selector. Save the policy version.
+2. In **SponsorFlow**, enable sponsorship in the draft. Allowlist an Atlantic wallet you control and add the following target and selector. Select **Save draft** to test the rules before publishing.
 3. In **SponsorSim**, select the saved version, enter the same wallet and call, and run the preview. The matching call yields `ELIGIBLE`. Keep the target and change the calldata to `0x12345678` to see `UNSUPPORTED_FUNCTION`.
-4. In **SponsorFlow**, request publication of the original saved version. A queued version appears in the project until Atlantic and its sponsor allocation are ready. **Check publication** rechecks the same request. Use the published version and its confirmation hash to track activation.
+4. With live sponsorship available, select **Activate saved version** to publish the draft. To validate, save and submit an edit in one step, select **Save and activate**. SponsorFlow shows a transaction hash if Atlantic is still confirming it and marks the policy **Active** after confirmation.
 5. Open **QuotaGuard** and **SponsorWatch** for the project. QuotaGuard reads available limits and usage. SponsorWatch reports actual request activity and the fee evidence available for each receipt.
 
 | Draft preview input | Value |
@@ -79,7 +79,7 @@ The service uses MongoDB for ownership, workflow state and idempotency. QuotaGua
 | Atlantic codec compatibility | The codec reproduces the published proposal vector and two historical campaign transaction hashes and senders. [Technical research](TECHNICAL_RESEARCH.md#native-signing-and-receipt-evidence) |
 | SponsorOS Atlantic submission | A confirmed sponsored application revert, a self-paid direct `willPay` control, and the successful Account B control with initial snapshots and payer evidence are pending live provisioning. [Submission evidence](SUBMISSION_PROOF.md) |
 
-The hosted release reports `live: false`. For a verified Atlantic run, configure an authorized dedicated RPC, obtain the organizer-verified activation, Registry and settlement details, and deploy and fund the owned sponsor and project allowance. [Live readiness](https://sponsoros-lime.vercel.app/api/v1/readiness) · [Deployment](DEPLOYMENT.md)
+The hosted deployment uses Pharos’s public Atlantic RPC. QuotaGuard and PositiveCounter have confirmed deployment receipts. Live sponsorship still requires the organizer-verified activation, Registry and settlement details and confirmed sponsor funding. The challenge’s boundary verification uses a dedicated RPC. [Deployment receipts](evidence/atlantic-deployment.json) · [Live readiness](https://sponsoros-lime.vercel.app/api/v1/readiness) · [Deployment](DEPLOYMENT.md)
 
 ### Reproduce the tests
 

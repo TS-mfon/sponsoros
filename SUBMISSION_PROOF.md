@@ -1,6 +1,6 @@
 # Pharos Atlantic submission evidence
 
-**Status** · Awaiting the organizer's activation and Sponsor Registry instructions, funded A/B/C wallets and a dedicated RPC.
+**Status** · QuotaGuard and PositiveCounter are deployed on Atlantic. The boundary run awaits the verified activation and Sponsor Registry settings, the funded sponsor vault, funded A/B/C accounts and the campaign's dedicated RPC. [Deployment receipts](evidence/atlantic-deployment.json)
 
 The SponsorOS boundary script checks its own deployed QuotaGuard and PositiveCounter. It records initial account balances and allowance, the policy publication, each transaction's hash and canonical receipt, and final snapshots. It preserves partial evidence if an assertion fails.
 

@@ -8,7 +8,7 @@ import { decodeSignedTransaction, encodeSignedTransaction, recoverSender, sender
 import type { NativeTransaction, SenderSignature, ChainAdapter, PolicyPublicationInput, ProjectPolicy, PreflightResult, QuotaSnapshot } from './chain.js';
 import { ServiceError } from './chain.js';
 import { evaluatePolicy, policyLimits, type Transaction } from './policy.js';
-import { parseAddress, parseDedicatedRpc, parsePrivateKey, parseProvisioning, readField } from './provisioning.js';
+import { parseAddress, parseAtlanticRpc, parsePrivateKey, parseProvisioning, readField } from './provisioning.js';
 import { guardAbi, projectKey, reservationKey, decisionFor, type OnchainQuota, type ReservationRequest, type StoredReservation } from './guard-abi.js';
 import { observeAtlantic } from './settlement.js';
 
@@ -95,7 +95,7 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
 
   async function assertAtlantic() {
     if (await client.getChainId() !== atlanticChainId) {
-      throw new ServiceError(503, 'WRONG_CHAIN', 'Configure a dedicated RPC for Pharos Atlantic chain ID 688689.');
+      throw new ServiceError(503, 'WRONG_CHAIN', 'The configured RPC must serve Pharos Atlantic chain ID 688689.');
     }
   }
 
@@ -385,7 +385,7 @@ function offline(blockers: string[]): ChainAdapter {
 
 export function atlanticFromEnvironment(env: NodeJS.ProcessEnv = process.env): ChainAdapter {
   const configuration = [
-    ['ATLANTIC_RPC_URL', 'Configure a dedicated Atlantic RPC.'],
+    ['ATLANTIC_RPC_URL', 'Configure an Atlantic HTTPS RPC.'],
     ['SPONSOROS_PROVISIONING', 'Provide the organizer-verified activation, registry and settlement configuration.'],
     ['SPONSOROS_SPONSOR_ADDRESS', 'Deploy and fund the QuotaGuard sponsor.'],
     ['SPONSOROS_ISSUER_PRIVATE_KEY', 'Configure a server-side reservation issuer.'],
@@ -395,7 +395,7 @@ export function atlanticFromEnvironment(env: NodeJS.ProcessEnv = process.env): C
   if (missing.length) return offline(missing);
   try {
     return createAtlanticAdapter({
-      url: parseDedicatedRpc(env.ATLANTIC_RPC_URL),
+      url: parseAtlanticRpc(env.ATLANTIC_RPC_URL),
       sponsor: parseAddress(env.SPONSOROS_SPONSOR_ADDRESS),
       provisioning: parseProvisioning(env.SPONSOROS_PROVISIONING!),
       keys: {
@@ -403,6 +403,6 @@ export function atlanticFromEnvironment(env: NodeJS.ProcessEnv = process.env): C
       },
     });
   } catch {
-    return offline(['Check the dedicated RPC, provisioning descriptor, contract address and server signer settings.']);
+    return offline(['Check the Atlantic RPC, provisioning descriptor, contract address and server signer settings.']);
   }
 }

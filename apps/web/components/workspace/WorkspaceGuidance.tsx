@@ -27,7 +27,7 @@ const guidance: Record<View, { title: string; instruction: string; help: string;
   },
   flow: {
     title: "Decide which calls qualify",
-    instruction: "Choose permitted wallets and calls, set their caps, and save a policy version. Publish from here when you want the policy to go live.",
+    instruction: "Choose permitted wallets and calls, then set their caps. Save a draft to preview it, or use Save and activate when the Atlantic provider is available.",
     needsProject: "SponsorFlow saves the rules for a project. Create or choose a project in SponsorHub to try the policy builder.",
     help: "Configure allowed wallets, contract selectors, and budgets. A saved version is a draft until Atlantic confirms its publication.",
   },

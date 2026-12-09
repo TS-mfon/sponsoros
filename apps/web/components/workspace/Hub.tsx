@@ -4,7 +4,7 @@ import { Archive, ArrowRight, FolderClosed, FolderPlus, KeyRound, Radar, RotateC
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CopyButton } from "@/components/CopyButton";
-import { Badge, DefinitionList, EmptyState, External, Loading, Notice, PageHeader } from "@/components/ui";
+import { Badge, DefinitionList, EmptyState, External, Loading, Notice, PageHeader, TxLink } from "@/components/ui";
 import { apiRequest, projectPath, type AccessKey, type PolicyVersion, type Project } from "@/lib/api";
 import { datetime, errorMessage, externalUrl } from "@/lib/format";
 import { useResource } from "@/lib/use-resource";
@@ -177,9 +177,10 @@ function ProjectDetails({ project }: { project: Project }) {
   const latest = versions.data?.policies[0]?.version;
   const draft = latest && latest > (project.activeVersion ?? 0) ? latest : undefined;
   const pending = project.pendingPolicyVersion;
-  const pendingCopy = pending ? `Version ${pending} is queued for publication.` : "";
+  const submitted = versions.data?.policies.find(({ submissionHash, activationHash }) => submissionHash && !activationHash);
+  const pendingCopy = submitted ? `Version ${submitted.version} was submitted for activation.` : pending ? `Version ${pending} is queued for publication.` : "";
   const draftCopy = draft ? `Draft version ${draft} is saved for editing and testing.` : "Create a draft in SponsorFlow to configure and test your policy.";
-  const showPolicyState = pending || draft || project.activeVersion === null;
+  const showPolicyState = submitted || pending || draft || project.activeVersion === null;
 
   return (
     <section className="panel panel-accent stack">
@@ -200,10 +201,11 @@ function ProjectDetails({ project }: { project: Project }) {
         <div className="project-policy-summary">
           <SlidersHorizontal size={18} aria-hidden="true" />
           <div>
-            <strong>{pending ? "Publication queued" : draft ? "Policy draft saved" : "Policy setup"}</strong>
+            <strong>{submitted ? "Awaiting Atlantic confirmation" : pending ? "Publication queued" : draft ? "Policy draft saved" : "Policy setup"}</strong>
             {versions.loading && !pending ? <Loading>Checking policy drafts</Loading> : null}
             {versions.error && !pending ? <p className="muted">Policy drafts are unavailable. <button className="text-link" onClick={versions.refresh} type="button">Retry</button></p> : null}
-            {pending || versions.data ? <p className="muted">{pending ? pendingCopy : draftCopy} The published policy appears here after confirmation on Atlantic.</p> : null}
+            {pending || versions.data ? <p className="muted">{submitted || pending ? pendingCopy : draftCopy} The published policy appears here after confirmation on Atlantic.</p> : null}
+            {submitted ? <TxLink hash={submitted.submissionHash} label="View submitted activation" /> : null}
           </div>
         </div>
       ) : null}

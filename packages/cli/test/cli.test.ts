@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createLocalSigner, type Hex } from '@sponsoros/pharos';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { senderDigest } from '../../pharos-wire/src/index.js';
-import type { ChainAdapter, NativeTransaction } from '../../service/src/chain.js';
+import { ServiceError, type ChainAdapter, type NativeTransaction } from '../../service/src/chain.js';
 import { policyLimits, seedPolicy, seedTransaction } from '../../service/src/policy.js';
 import { createService } from '../../service/src/service.js';
 import { startTestDatabase } from '../../service/test/test-database.js';
@@ -94,9 +94,13 @@ describe('SponsorOS account CLI', () => {
     const account = createLocalSigner(privateKey);
     const policy = { ...seedPolicy, wallets: [account.address] };
     const transaction = { ...seedTransaction, sender: account.address };
+    let allocatedProjectId: string;
     const chain = {
       enabled: true,
-      checkFunding: vi.fn(async () => ({ projectPaused: false })),
+      checkFunding: vi.fn(async (id: string) => {
+        if (id !== allocatedProjectId) throw new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Funding is unavailable.');
+        return { projectPaused: false };
+      }),
       publish: vi.fn(async () => ({ hash })),
       setPaused: vi.fn(async () => ({ hash })),
       preflight: vi.fn(async () => ({ eligible: true, code: 'ELIGIBLE', message: 'Eligible.' })),
@@ -120,7 +124,7 @@ describe('SponsorOS account CLI', () => {
     await runCommand(['account', 'create'], env, fetcher);
     const created = await runCommand(['project', 'create', '--name', 'Atlantic integration fixture'], env, fetcher);
     const projectId = (created.body as { project: { id: string } }).project.id;
-    await database.db.collection('projects').updateOne({ id: projectId }, { $set: { live_sponsorship: true } });
+    allocatedProjectId = projectId;
     const policyFile = join(temporaryDirectory, 'live-policy.json');
     const callFile = join(temporaryDirectory, 'live-call.json');
     await Promise.all([writeFile(policyFile, JSON.stringify(policy)), writeFile(callFile, JSON.stringify(transaction))]);

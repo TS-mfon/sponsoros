@@ -1,0 +1,27 @@
+{
+  "chainId": 688689,
+  "operator": "0x94D8CfE26f0b234a965ee8EcdEBCDce271d69AE2",
+  "issuer": "0xc2784dF19d058621486d66F433440Da840461667",
+  "deployments": {
+    "QuotaGuard": {
+      "address": "0xd5a8a397ab04f6ddb253cd1f0db4de46f490a8d4",
+      "hash": "0x9d1a9aa40739d4d6246899c169e9c3b0297737044f963984c48166d4d1de8a46",
+      "blockNumber": "34220033",
+      "blockHash": "0xa967862aa7533b21b991eafe9e8cfc692889162175d1fd5b304a9b63a811aaed",
+      "gasUsed": "2463464",
+      "gasLimit": "3606179",
+      "effectiveGasPrice": "1000000000",
+      "explorerUrl": "https://atlantic.pharosscan.xyz/tx/0x9d1a9aa40739d4d6246899c169e9c3b0297737044f963984c48166d4d1de8a46"
+    },
+    "PositiveCounter": {
+      "address": "0x8aee6e72ebfe041e135cb8eddace02198f01402a",
+      "hash": "0x7867c0446ae72c1cb356e9b41a4bfb04f4d1d3a3c43a5a812b4b5272eca8f26e",
+      "blockNumber": "34220044",
+      "blockHash": "0x686a5de0ab3c72b99f10e102bf67d60d1da5f10fff4d0226fff5a786aa9f40c9",
+      "gasUsed": "128983",
+      "gasLimit": "192002",
+      "effectiveGasPrice": "1000000000",
+      "explorerUrl": "https://atlantic.pharosscan.xyz/tx/0x7867c0446ae72c1cb356e9b41a4bfb04f4d1d3a3c43a5a812b4b5272eca8f26e"
+    }
+  }
+}

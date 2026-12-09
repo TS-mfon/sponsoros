@@ -5,7 +5,7 @@ import { atlanticFromEnvironment } from '../src/atlantic.js';
 import { ServiceError, type ChainAdapter, type Hex } from '../src/chain.js';
 import { initializeDatabase, type Database } from '../src/database.js';
 import { seedPolicy } from '../src/policy.js';
-import { findProject, insertPolicy, insertProject, listPolicies, reconcilePublications, requestPolicyPublication } from '../src/projects.js';
+import { activatePolicy, findProject, insertPolicy, insertProject, listPolicies, reconcilePublications, requestPolicyPublication } from '../src/projects.js';
 import { startTestDatabase } from './test-database.js';
 
 const activationHash = ('0x' + 'ab'.repeat(32)) as Hex;
@@ -38,6 +38,49 @@ async function project() {
   const { version } = await insertPolicy(db, owner, id, seedPolicy);
   return { id, owner, version };
 }
+
+test('activates a newly allocated project without a prior publication request', async () => {
+  const target = await project();
+  const chain = fixtureAdapter(async () => ({ projectPaused: false }));
+  const result = await activatePolicy(db, target.owner, target.id, target.version, chain);
+  assert.equal(result.activeVersion, target.version);
+  assert.equal(result.pendingPolicyVersion, null);
+  assert.equal(result.liveSponsorship, true);
+  assert.equal((await listPolicies(db, target.id))[0]?.activationHash, activationHash);
+  assert.deepEqual(chain.checkFunding.mock.calls, [[target.id]]);
+  assert.equal(chain.publish.mock.calls.length, 1);
+});
+
+test('keeps a direct activation as a draft when the project has no confirmed allocation', async () => {
+  const target = await project();
+  const chain = fixtureAdapter(async () => { throw new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Funding is unavailable.'); });
+  await assert.rejects(activatePolicy(db, target.owner, target.id, target.version, chain), { code: 'PROJECT_FUNDING_REQUIRED' });
+  const saved = await findProject(db, target.id);
+  assert.equal(saved.active_version, null);
+  assert.equal(saved.pending_policy_version ?? null, null);
+  assert.equal(chain.publish.mock.calls.length, 0);
+});
+
+test('recovers a submitted direct activation without signing the policy twice', async () => {
+  const target = await project();
+  const chain = fixtureAdapter(async () => ({ projectPaused: false }));
+  chain.publish.mockImplementationOnce(async ({ onSubmitted, submittedHash }) => {
+    assert.equal(submittedHash, undefined);
+    await onSubmitted?.(activationHash);
+    throw new ServiceError(503, 'PUBLICATION_PENDING', 'Awaiting confirmation.');
+  });
+  await assert.rejects(activatePolicy(db, target.owner, target.id, target.version, chain), { code: 'PUBLICATION_PENDING' });
+  const waiting = await findProject(db, target.id);
+  assert.equal(waiting.active_version, null);
+  assert.equal(waiting.pending_policy_version, target.version);
+  assert.equal((await listPolicies(db, target.id))[0]?.submissionHash, activationHash);
+  await reconcilePublications(db, chain);
+  assert.equal(chain.publish.mock.calls[1]?.[0].submittedHash, activationHash);
+  assert.equal(chain.checkFunding.mock.calls.length, 1);
+  const active = await findProject(db, target.id);
+  assert.equal(active.active_version, target.version);
+  assert.equal(active.pending_policy_version, null);
+});
 
 test('queues without a chain and publishes after confirming the exact project allocation', async () => {
   const target = await project();

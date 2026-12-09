@@ -15,7 +15,7 @@ interface OverviewProps {
   onRefresh: () => void;
 }
 
-function SetupGuide({ project, latestVersion }: { project?: Project; latestVersion?: number }) {
+function SetupGuide({ project, latestVersion, confirmingVersion }: { project?: Project; latestVersion?: number; confirmingVersion?: number }) {
   const projectId = project?.id;
   const pendingVersion = project?.pendingPolicyVersion;
   const activeVersion = project?.activeVersion;
@@ -29,7 +29,8 @@ function SetupGuide({ project, latestVersion }: { project?: Project; latestVersi
     },
     {
       title: "Configure sponsorship", icon: SlidersHorizontal, done: hasPolicy,
-      detail: pendingVersion ? `Version ${pendingVersion} queued for publication.`
+      detail: confirmingVersion ? `Version ${confirmingVersion} is awaiting Atlantic confirmation.`
+        : pendingVersion ? `Version ${pendingVersion} queued for publication.`
         : draftVersion ? `Draft version ${draftVersion} saved.`
         : activeVersion ? `Version ${activeVersion} published on Atlantic.`
         : "Set eligible wallets, contracts, functions, and budgets.",
@@ -69,8 +70,9 @@ function SetupGuide({ project, latestVersion }: { project?: Project; latestVersi
   );
 }
 
-function NetworkReadiness({ project, readiness, readinessError, onRefresh, latestVersion }: OverviewProps & { latestVersion?: number }) {
+function NetworkReadiness({ project, readiness, readinessError, onRefresh, latestVersion, confirmingVersion }: OverviewProps & { latestVersion?: number; confirmingVersion?: number }) {
   const waiting = readiness && (!readiness.live || (project && !project.liveSponsorship));
+  const tracking = confirmingVersion || project?.pendingPolicyVersion;
   return (
     <section className="panel panel-accent stack">
       <div className="section-heading">
@@ -89,12 +91,12 @@ function NetworkReadiness({ project, readiness, readinessError, onRefresh, lates
           {waiting ? (
             <p className="muted small">Save and preview policies while SponsorOS prepares live sponsorship.</p>
           ) : null}
-          {project && (waiting || project.pendingPolicyVersion) ? (
+          {project && (waiting || tracking) ? (
             <div className="button-row">
-              {project.pendingPolicyVersion ? <Link className="button button-soft button-small" href={viewHref("flow", project.id)}>Track queued publication</Link> : null}
+              {tracking ? <Link className="button button-soft button-small" href={viewHref("flow", project.id)}>{confirmingVersion ? "Track confirmation" : "Track queued publication"}</Link> : null}
               {latestVersion ? (
                 <Link className="button button-small" href={viewHref("sim", project.id) + "&version=" + latestVersion}><FlaskConical size={15} aria-hidden="true" /> Preview saved policy</Link>
-              ) : !project.pendingPolicyVersion ? <Link className="button button-soft button-small" href={viewHref("flow", project.id)}>Open SponsorFlow</Link> : null}
+              ) : !tracking ? <Link className="button button-soft button-small" href={viewHref("flow", project.id)}>Open SponsorFlow</Link> : null}
             </div>
           ) : null}
         </>
@@ -126,7 +128,9 @@ function ProjectActivity({ project }: { project: Project }) {
 
 export function Overview({ project, readiness, readinessError, onRefresh }: OverviewProps) {
   const policies = useResource<{ policies: PolicyVersion[] }>(project ? projectPath(project.id) + "/policies" : null);
-  const projectStatus = project?.archived ? "Archived" : project?.paused ? "Paused" : project?.pendingPolicyVersion ? "Publication queued" : project?.activeVersion ? "Published policy v" + project.activeVersion : "Draft setup";
+  const latestVersion = policies.data?.policies[0]?.version;
+  const confirmingVersion = policies.data?.policies.find(({ submissionHash, activationHash }) => submissionHash && !activationHash)?.version;
+  const projectStatus = project?.archived ? "Archived" : project?.paused ? "Paused" : confirmingVersion ? "Awaiting confirmation" : project?.pendingPolicyVersion ? "Publication queued" : project?.activeVersion ? "Published policy v" + project.activeVersion : "Draft setup";
   return (
     <div className="page-stack">
       <header className="overview-hero">
@@ -146,9 +150,9 @@ export function Overview({ project, readiness, readinessError, onRefresh }: Over
         </div>
       </header>
       <div className="overview-grid">
-        <SetupGuide project={project} latestVersion={policies.data?.policies[0]?.version} />
+        <SetupGuide project={project} latestVersion={latestVersion} confirmingVersion={confirmingVersion} />
         <div className="overview-rail">
-          <NetworkReadiness project={project} readiness={readiness} readinessError={readinessError} onRefresh={onRefresh} latestVersion={policies.data?.policies[0]?.version} />
+          <NetworkReadiness project={project} readiness={readiness} readinessError={readinessError} onRefresh={onRefresh} latestVersion={latestVersion} confirmingVersion={confirmingVersion} />
           {project ? <ProjectActivity key={project.id} project={project} /> : null}
         </div>
       </div>

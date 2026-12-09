@@ -163,14 +163,17 @@ test('isolates dashboard projects, activity, policies and keys across signed-in 
 
 test('public account projects cannot spend from the hosted payer before provisioning', async () => {
   const { chain } = chainBehavior();
+  chain.checkFunding.mockRejectedValueOnce(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Funding is unavailable.'));
   const send = server(chain);
   const owner = await operator(send);
   assert.equal((await send('/projects', 'POST', { name: 'New project', liveSponsorship: true }, owner)).status, 400);
   const path = await createProject(send, owner, false);
   const activation = await send(path + '/policies/1/activate', 'POST', undefined, owner);
-  assert.equal(activation.status, 503);
-  assert.equal((await activation.json()).error.code, 'LIVE_UNAVAILABLE');
-  assert.equal((await send(path, 'GET', undefined, owner).then((res) => res.json())).project.liveSponsorship, false);
+  assert.equal(activation.status, 422);
+  assert.equal((await activation.json()).error.code, 'PROJECT_FUNDING_REQUIRED');
+  const { project } = await send(path, 'GET', undefined, owner).then((res) => res.json());
+  assert.equal(project.liveSponsorship, false);
+  assert.equal(project.pendingPolicyVersion, null);
   assert.equal((await send(path + '/keys', 'POST', { name: 'Draft integration' }, owner)).status, 201);
   assert.equal(chain.publish.mock.calls.length, 0);
 });
