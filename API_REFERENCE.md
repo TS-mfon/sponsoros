@@ -86,6 +86,8 @@ All transaction inputs use `{ transaction: { sender, to, data, value?, gasLimit?
 
 Set `Idempotency-Key` to a stable value of 8–128 characters drawn from `A–Z`, `a–z`, `0–9`, `.`, `_`, `:`, and `-`. The service scopes it to the project. Reusing it with the same transaction reads or resumes the request. Reusing it for a different transaction returns `409 IDEMPOTENCY_CONFLICT`.
 
+Recorded admission denials such as `NO_ACTIVE_POLICY` have status `rejected`. The error response includes `details.requestId` for lookup. The record can appear in SponsorWatch before the first policy publishes. Its chain hash, receipt and fee fields are null. A retry with the same intent and idempotency key returns the same record during its retention window. Unprovisioned projects retain these records for 14 days. New admission records reach `429 RATE_LIMITED` after 100 per project or 300 across the host per day. Draft previews evaluate saved rules separately.
+
 1. `POST /requests` evaluates the call and attempts an on-chain reservation for a provisioned project. The response contains the request, prepared native transaction and `senderDigest` when ready. The prepared envelope includes `chainId`, `nonce`, gas and fee terms, `to`, `data`, `value`, `payer`, `payerData` and an optional access list. The native transaction type is `0x53`.
 2. The sender signs the verified `senderDigest` with unprefixed native signing. Pass `r` and `s` as 32-byte `0x` hex and `yParity` as numeric `0` or `1` to the signature endpoint for that request UUID.
 3. The host verifies sender recovery and the reservation. It persists the assembled transaction and hash before broadcast. If the submission outcome is ambiguous, recover the existing request by UUID or by resuming the original idempotency key and original intent.
@@ -103,7 +105,7 @@ The `request` contains `id`, `projectId`, `transaction`, `status`, `code`, `mess
 | `submission_pending` | The signed envelope and hash are recorded and delivery is pending or ambiguous. |
 | `submitted` | The service has sent or observed the transaction and is waiting for a canonical receipt. |
 | `confirmed` | The native receipt confirms the application call succeeded. |
-| `reverted` | The included application's execution reverted. An approved sponsorship can still use quota and settle a fee. |
+| `reverted` | A canonical native receipt records failed inclusion. Use receipt payer and settlement evidence to determine which party paid. An approved sponsorship can still use quota and settle a fee. |
 | `rejected` | A policy, sponsor or provider rejected the request. A sender-paid included rejection can carry a receipt and `INCLUDED_REJECTION`. |
 | `failed` | The request ended without successful sponsored execution. Inspect `code`, `message` and evidence. |
 
@@ -160,7 +162,7 @@ The table gives the meaning of each code. Preview and live eligibility return HT
 | --- | --- |
 | `POLICY_VERSION_ORDER`, `PUBLICATION_VERSION_ORDER`, `PUBLICATION_VERSION_CHANGED` | A newer version is active or queued, or the pending version changed before cancellation. Refresh the project. |
 | `PUBLICATION_IN_PROGRESS`, `PUBLICATION_PENDING` | A submitted policy write is awaiting confirmation. Recheck the existing version. The queue can return HTTP 202. |
-| `PROJECT_FUNDING_REQUIRED` | The project lacks confirmed on-chain quota. A publication request can stay queued while funding is pending. |
+| `PROJECT_FUNDING_REQUIRED`, `PROJECT_FUNDING_CHANGED` | A confirmed allocation is missing or its operator grant changed during publication. The request can remain queued while the managed sponsor is checked. |
 | `POLICY_SUPERSEDED`, `PUBLICATION_MISMATCH`, `PUBLICATION_EVIDENCE_UNAVAILABLE`, `SPONSOR_WRITE_REVERTED` | The chain could not confirm this policy or reservation write as expected. Inspect the version, transaction and evidence before changing it. |
 | `IDEMPOTENCY_CONFLICT`, `RESERVATION_CONFLICT` | The existing request or reservation contains different terms. Use the original intent for the original key. |
 | `REQUEST_UNAVAILABLE`, `RESERVATION_PENDING` | Persistence or chain confirmation is incomplete. Retry the original request with the same key. |

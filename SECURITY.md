@@ -7,6 +7,7 @@
 - Each operator sees the projects owned by their account ID. Project API keys and request IDs remain scoped to the originating project. MongoDB persists unique idempotency keys, hashed API keys, revocation and audit history.
 - A project API key delegates reservation authority for its eligible wallets. Keep it in trusted server-side code. Revoke a lost key to stop new reservations and pause the project to stop outstanding authorizations.
 - SponsorWatch counts spend after the canonical native receipt, payer and settlement evidence agree. The default reconciler accepts a zero-value, single-transaction block with matching before/after evidence. Keep ambiguous fees unresolved.
+- An authenticated terminal admission denial can produce a request ID without a receipt or fee. Unprovisioned projects retain those records for 14 days with bounded daily insertion limits. Replays of an existing request reuse its record.
 - Production execution is restricted to Atlantic Testnet and projects explicitly provisioned to use the hosted payer. The MongoDB chain-write lease coordinates shared signers across Vercel invocations. Keep the signer keys in the managed deployment's secret store.
 
 To pause live sponsorship, call `setGlobalPaused(true)` on the owned QuotaGuard contract with the owner signer. Use the project pause in SponsorFlow or QuotaGuard to scope the pause to one project. Confirm the chain operation before re-enabling public execution.

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Filter } from 'mongodb';
+import { rateLimit } from './auth.js';
 import { type Address, type ChainAdapter, type ChainObservation, type Hex, type NativeTransaction, type PreflightResult, type SenderSignature, ServiceError } from './chain.js';
 import { audit, type Database, withLock } from './database.js';
 import { evaluatePolicy, policyLimits, type Transaction } from './policy.js';
@@ -18,6 +19,8 @@ export interface RequestRow {
   status: RequestStatus;
   code: string | null;
   message: string | null;
+  error_status?: number;
+  expires_at?: Date;
   native_transaction: NativeTransaction | null;
   sender_digest: Hex | null;
   reservation_hash: Hex | null;
@@ -112,12 +115,66 @@ function rejectionStatus(code: string | null) {
   return 422;
 }
 
+function requestError(error: ServiceError, requestId: string) {
+  const details = error.details;
+  return new ServiceError(error.status, error.code, error.message, {
+    ...(details && typeof details === 'object' && !Array.isArray(details) ? details
+      : details === undefined ? {} : { serviceDetails: details }),
+    requestId,
+  });
+}
+
+function replayRejection(row: RequestRow) {
+  return new ServiceError(
+    row.error_status ?? rejectionStatus(row.code), row.code ?? 'REJECTED',
+    row.message ?? 'Sponsorship was rejected.', { requestId: row.id },
+  );
+}
+
+function newRequest(projectId: string, idempotencyKey: string, intent: Transaction): RequestRow {
+  const now = new Date();
+  return {
+    id: randomUUID(), project_id: projectId, chain_project_id: projectId, idempotency_key: idempotencyKey,
+    intent, status: 'preparing', version: null, code: null, message: null, native_transaction: null,
+    sender_digest: null, reservation_hash: null, raw: null, hash: null, receipt: null, fee_payer: null,
+    fee_wei: null, settlement: null, created_at: now, updated_at: now, submitted_at: null, confirmed_at: null, checked_at: null,
+  };
+}
+
+function requireMatchingIntent(saved: RequestRow, intent: Transaction, projectId: string) {
+  if (!isDeepStrictEqual(saved.intent, intent) || saved.chain_project_id !== projectId) {
+    throw new ServiceError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key belongs to a different transaction.');
+  }
+}
+
+async function recordUnprovisionedRejection(db: Database, project: ProjectRow, idempotencyKey: string, intent: Transaction): Promise<never> {
+  const { result: decision } = await localPreflight(db, project, intent);
+  const error = new ServiceError(rejectionStatus(decision.code), decision.code, decision.message);
+  const existing = await requests(db).findOne({ project_id: project.id, idempotency_key: idempotencyKey });
+  if (existing) {
+    requireMatchingIntent(existing, intent, project.id);
+    if (existing.status === 'rejected' && !existing.native_transaction) throw replayRejection(existing);
+    throw error;
+  }
+  if (error.status >= 500) throw error;
+
+  const dayInSeconds = 86_400;
+  await rateLimit(db, 'admission-rejections.project.' + project.id, 100, dayInSeconds);
+  await rateLimit(db, 'admission-rejections.host', 300, dayInSeconds);
+  const row = newRequest(project.id, idempotencyKey, intent);
+  await requests(db).insertOne({
+    ...row, status: 'rejected', code: error.code, message: error.message, error_status: error.status,
+    expires_at: new Date(row.created_at.getTime() + 14 * dayInSeconds * 1000),
+  });
+  throw requestError(error, row.id);
+}
+
 async function failPreparation(db: Database, row: RequestRow, decision: PreflightResult | ServiceError) {
   const error = decision instanceof ServiceError ? decision : new ServiceError(rejectionStatus(decision.code), decision.code, decision.message, decision.evidence);
   const status = error.status >= 500 || error.status === 429 ? 'preparing' : 'rejected';
-  const updated = await updateRequest(db, row, { status, code: decision.code, message: decision.message });
+  const updated = await updateRequest(db, row, { status, code: decision.code, message: decision.message, error_status: error.status });
   if (status === 'rejected') await audit(db, 'service', 'request.rejected', row.project_id, { id: row.id, code: decision.code });
-  return { row: updated, error };
+  return { row: updated, error: requestError(error, row.id) };
 }
 
 export async function prepareRequest(db: Database, input: {
@@ -128,28 +185,19 @@ export async function prepareRequest(db: Database, input: {
   const result = await withLock(db, `project:${projectId}`, async () => {
     const project = await findProject(db, projectId);
     if (project.live_sponsorship !== true) {
-      const { result: decision } = await localPreflight(db, project, intent);
-      throw new ServiceError(rejectionStatus(decision.code), decision.code, decision.message);
+      return recordUnprovisionedRejection(db, project, idempotencyKey, intent);
     }
-    const now = new Date();
     const saved = await requests(db).findOneAndUpdate(
       { project_id: projectId, idempotency_key: idempotencyKey },
-      { $setOnInsert: {
-        id: randomUUID(), project_id: projectId, chain_project_id: projectId, idempotency_key: idempotencyKey,
-        intent, status: 'preparing', version: null, code: null, message: null, native_transaction: null,
-        sender_digest: null, reservation_hash: null, raw: null, hash: null, receipt: null, fee_payer: null,
-        fee_wei: null, settlement: null, created_at: now, updated_at: now, submitted_at: null, confirmed_at: null, checked_at: null,
-      } },
+      { $setOnInsert: newRequest(projectId, idempotencyKey, intent) },
       { upsert: true, returnDocument: 'after' },
     );
     if (!saved) throw new ServiceError(503, 'REQUEST_UNAVAILABLE', 'The request could not be saved. Retry with the original idempotency key.');
-    if (!isDeepStrictEqual(saved.intent, intent) || saved.chain_project_id !== projectId) {
-      throw new ServiceError(409, 'IDEMPOTENCY_CONFLICT', 'This idempotency key belongs to a different transaction.');
-    }
+    requireMatchingIntent(saved, intent, projectId);
     return withLock(db, `request:${saved.id}`, async () => {
       const row = await requestById(db, projectId, saved.id);
       if (row.status === 'rejected' && !row.native_transaction) {
-        return { row, error: new ServiceError(rejectionStatus(row.code), row.code ?? 'REJECTED', row.message ?? 'Sponsorship was rejected.') };
+        return { row, error: replayRejection(row) };
       }
       if (row.status !== 'preparing') return { row };
       const { result: decision, active } = await localPreflight(db, project, row.intent, chain);

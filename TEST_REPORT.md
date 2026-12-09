@@ -1,5 +1,15 @@
 # SponsorOS test report
 
+## Workspace tour, protocol guide and admission reporting
+
+December 9, 2026. The Vercel production build passed all nine Playwright checks, including tour replay with a delayed project list, keyboard and hover help, reduced-motion touch use, private workspace isolation and SponsorWatch receipt display. The final release passed type checking, 80 TypeScript tests, six wire codec tests and 17 Foundry tests. SDK and service line coverage reached 92.86%. [Release verification output](evidence/tests/workspace-guidance-release.txt)
+
+The published SDK installed outside the workspace, authenticated to the tested project and read its queued version 1. The tester submitted 36 valid API preparations and retrieved 36 distinct `NO_ACTIVE_POLICY` records. An idempotent retry returned the original UUID. The records had null reservation, native hash, receipt, payer and fee fields. A browser test verified that SponsorWatch displays the rejection reason and receipt state for a recorded admission denial. [SponsorWatch](https://sponsoros-lime.vercel.app/workspace/watch) · [HTTP request evidence](API_REFERENCE.md#native-requests)
+
+The first production tour check reproduced a project selection race, and the HTTP withdrawal fixture reproduced an incorrect request ID on a later denial. Both regression checks pass in the final run. The temporary local browser database disconnected during a dev run. Two serial production reruns ended with `SIGTERM`. The complete browser suite then passed against Vercel with three workers.
+
+Isolated integration tests verify managed publication after observing the queued project's on-chain allocation and preserve explicit withdrawal. The hosted project remains queued. The managed operator and issuer each had zero PHRS in a read-only Atlantic check. Live verification needs a dedicated RPC, verified activation, Registry and settlement bindings, and a funded QuotaGuard deployment. [Live readiness](https://sponsoros-lime.vercel.app/api/v1/readiness) · [Atlantic evidence requirements](SUBMISSION_PROOF.md)
+
 ## Guided workflow, SDK and MCP release
 
 December 8, 2026. The Vercel production build completed and all six Playwright tests passed against it. Local verification passed 73 TypeScript tests, six wire codec tests and 17 Solidity tests. SDK and service line coverage reached 92.63%. The local Webpack build exited with 137 under memory pressure. The Vercel build supplied the artifact used for browser tests.

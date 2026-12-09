@@ -142,30 +142,57 @@ async function requireCancellablePublication(db: Database, project: ProjectRow) 
   }
 }
 
-async function activateLocked(db: Database, project: ProjectRow, policy: PolicyRow, accountId: string, chain?: ChainAdapter) {
-  const { id: projectId } = project;
-  const { version } = policy;
+function awaitingManagedFunding(project: ProjectRow, version: number) {
+  return project.live_sponsorship === undefined && project.pending_policy_version === version;
+}
+
+function requireLiveSponsorship(project: ProjectRow) {
   if (project.live_sponsorship !== true) {
     throw new ServiceError(503, 'LIVE_UNAVAILABLE', 'Atlantic sponsorship has not been provisioned for this project.');
   }
-  if (!policy.activation_hash) {
+}
+
+async function confirmPublicationFunding(db: Database, project: ProjectRow, version: number, chain: ChainAdapter) {
+  const funding = await chain.checkFunding(project.id);
+  const projects = db.collection<ProjectRow>('projects');
+  const scope = { id: project.id, owner_key: project.owner_key, archived: false };
+  if (awaitingManagedFunding(project, version)) {
+    const grant = await projects.updateOne({
+      ...scope, pending_policy_version: version, live_sponsorship: { $exists: false },
+    }, { $set: { live_sponsorship: true } });
+    if (grant.matchedCount) {
+      await audit(db, 'service', 'project.sponsorship_enabled', project.id, { version });
+      return funding;
+    }
+  } else if (await projects.findOne({ ...scope, live_sponsorship: true }, { projection: { id: 1 } })) {
+    return funding;
+  }
+  throw new ServiceError(409, 'PROJECT_FUNDING_CHANGED', 'The project funding setting changed before publication.');
+}
+
+async function activateLocked(db: Database, project: ProjectRow, policy: PolicyRow, accountId: string, chain?: ChainAdapter) {
+  const { id: projectId } = project;
+  const { version, activation_hash: activationHash } = policy;
+  const awaitingFunding = awaitingManagedFunding(project, version);
+  if (!awaitingFunding) requireLiveSponsorship(project);
+  if (awaitingFunding || !activationHash) {
     if (!chain?.enabled) throw new ServiceError(503, 'LIVE_UNAVAILABLE', 'The hosted Atlantic sponsor is unavailable.');
     const policies = db.collection<PolicyRow>('policies');
     const filter = { project_id: projectId, version };
     try {
       const { hash } = await withLock(db, 'chain-writer', async () => {
-        if (!policy.publication_tx_hash) {
-          const funding = await chain.checkFunding(projectId);
-          if (project.paused && !funding.projectPaused && project.active_version === null) {
+        if (awaitingFunding || (!activationHash && !policy.publication_tx_hash)) {
+          const funding = await confirmPublicationFunding(db, project, version, chain);
+          if (!activationHash && !policy.publication_tx_hash && project.paused && !funding.projectPaused && project.active_version === null) {
             await chain.setPaused({ projectId, paused: true, confirmationTimeoutMs: 12_000 });
           }
         }
-        return chain.publish({
+        return activationHash ? { hash: activationHash } : chain.publish({
           projectId, version, policy: policy.policy, submittedHash: policy.publication_tx_hash ?? undefined,
           onSubmitted: async (submitted) => { await policies.updateOne(filter, { $set: { publication_tx_hash: submitted } }); },
         });
       });
-      await policies.updateOne(filter, { $set: { activation_hash: hash, publication_tx_hash: null } });
+      if (!activationHash) await policies.updateOne(filter, { $set: { activation_hash: hash, publication_tx_hash: null } });
     } catch (error) {
       if (error instanceof ServiceError && error.code === 'SPONSOR_WRITE_REVERTED') {
         await policies.updateOne(filter, { $set: { publication_tx_hash: null } });
@@ -181,9 +208,10 @@ async function activateLocked(db: Database, project: ProjectRow, policy: PolicyR
     active_version: version,
     ...((project.pending_policy_version ?? Infinity) <= version ? clearedPublication : {}),
   };
-  await db.collection<ProjectRow>('projects').updateOne({ id: projectId }, { $set: changes });
+  const updated = await db.collection<ProjectRow>('projects').findOneAndUpdate({ id: projectId }, { $set: changes }, { returnDocument: 'after' });
+  if (!updated) throw projectMissing();
   await audit(db, accountId, 'policy.activated', projectId, { version });
-  return projectView({ ...project, ...changes });
+  return projectView(updated);
 }
 
 export function activatePolicy(db: Database, accountId: string, projectId: string, version: number, chain?: ChainAdapter) {
@@ -191,16 +219,20 @@ export function activatePolicy(db: Database, accountId: string, projectId: strin
     const project = await findProject(db, projectId);
     checkPublishVersion(project, version);
     if (project.pending_policy_version !== version) await requireCancellablePublication(db, project);
-    return activateLocked(db, project, await findPolicy(db, projectId, version), accountId, chain);
+    const policy = await findPolicy(db, projectId, version);
+    requireLiveSponsorship(project);
+    return activateLocked(db, project, policy, accountId, chain);
   });
 }
 
 async function tryPublication(db: Database, project: ProjectRow, policy: PolicyRow, accountId: string, chain?: ChainAdapter) {
-  if (project.live_sponsorship === true && chain?.enabled) {
+  if (chain?.enabled && (project.live_sponsorship === true || awaitingManagedFunding(project, policy.version))) {
     try {
       return { state: 'active' as const, project: await activateLocked(db, project, policy, accountId, chain) };
     } catch (error) {
-      if (!(error instanceof ServiceError) || !['POOL_UNAVAILABLE', 'PROJECT_FUNDING_REQUIRED', 'PUBLICATION_PENDING'].includes(error.code)) throw error;
+      const pending = ['POOL_UNAVAILABLE', 'PROJECT_FUNDING_REQUIRED', 'PROJECT_FUNDING_CHANGED', 'PUBLICATION_PENDING'];
+      if (!(error instanceof ServiceError) || !pending.includes(error.code)) throw error;
+      return { state: 'queued' as const, project: projectView(await findProject(db, project.id)) };
     }
   }
   return { state: 'queued' as const, project: projectView(project) };
@@ -243,17 +275,24 @@ export function cancelPolicyPublication(db: Database, accountId: string, project
 }
 
 export async function reconcilePublications(db: Database, chain: ChainAdapter) {
+  if (!chain.enabled) return;
   const projects = db.collection<ProjectRow>('projects');
-  const pending = await projects.findOne({
-    live_sponsorship: true, archived: false, pending_policy_version: { $gt: 0 },
-  }, { sort: { publication_attempted_at: 1, publication_requested_at: 1 } });
+  const pending = await projects.aggregate<Pick<ProjectRow, 'id'>>([
+    { $match: {
+      archived: false, pending_policy_version: { $gt: 0 },
+      $or: [{ live_sponsorship: true }, { live_sponsorship: { $exists: false } }],
+    } },
+    { $project: { _id: 0, id: 1, lastQueuedOrAttemptedAt: { $ifNull: ['$publication_attempted_at', '$publication_requested_at', '$created_at'] } } },
+    { $sort: { lastQueuedOrAttemptedAt: 1, id: 1 } },
+    { $limit: 1 },
+  ]).next();
   if (!pending) return;
   await withLock(db, 'project:' + pending.id, async () => {
     const project = await findProject(db, pending.id);
     const version = project.pending_policy_version;
-    if (!version || project.live_sponsorship !== true || project.archived) return;
-    checkPublishVersion(project, version);
+    if (!version || project.archived || (project.live_sponsorship !== true && !awaitingManagedFunding(project, version))) return;
     await projects.updateOne({ id: project.id }, { $set: { publication_attempted_at: new Date() } });
+    checkPublishVersion(project, version);
     await tryPublication(db, project, await findPolicy(db, project.id, version), 'service', chain);
   });
 }

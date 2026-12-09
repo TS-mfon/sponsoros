@@ -162,7 +162,7 @@ node --env-file=.env send.mjs
 
 If the original attempt failed after it started, look up the request UUID when available. To recover a reservation or submission when you only have the original action and idempotency key, use `node --env-file=.env send.mjs --resume`. This goes straight to the reservation API, which can retrieve the existing request even when a fresh eligibility check sees its nonce already reserved. Keep the same input and key.
 
-`submitted` means the host sent the native transaction. `submission_pending` means its outcome is still being recovered. Record the request UUID immediately. A canonical `confirmed` or `reverted` result can have a receipt while fee reconciliation remains unresolved. In that case `feeWei` and `settlement` may be `null`. SponsorWatch adds sponsor spend after reconciling the payer and fee. [Receipt and fee model](API_REFERENCE.md#request-status-and-fee-evidence)
+`submitted` means the host sent the native transaction. `submission_pending` means its outcome is still being recovered. Record the request UUID immediately. A terminal admission denial from `sponsor()` can also return a UUID in `error.details.requestId`. Retrieve it with `getTransaction(id)` or find it in SponsorWatch under **Rejected**. Its chain hash, receipt and fee fields are null. Use a new idempotency key when you submit a new action after resolving a terminal denial. A canonical `confirmed` or `reverted` result can have a receipt while fee reconciliation remains unresolved. In that case `feeWei` and `settlement` may be `null`. SponsorWatch adds sponsor spend after reconciling the payer and fee. [Receipt and fee model](API_REFERENCE.md#request-status-and-fee-evidence)
 
 ## 5. Resume polling or inspect confirmation and settlement
 

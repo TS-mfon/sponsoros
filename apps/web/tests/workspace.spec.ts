@@ -178,6 +178,18 @@ test("issues and revokes a scoped key in a persisted project", async ({ page }) 
   const quotas = "/api/v1/projects/" + project + "/quotas";
   expect((await page.request.get(quotas, { headers })).status()).toBe(200);
   await page.getByRole("button", { name: "Done" }).click();
+  const rejected = await page.request.post("/api/v1/projects/" + project + "/requests", {
+    headers: { ...headers, "idempotency-key": randomUUID() },
+    data: { transaction: { sender: wallet, to: target, data: selector, value: "0" } },
+  });
+  expect(rejected.status()).toBe(409);
+  expect(await rejected.json()).toMatchObject({ error: { code: "NO_ACTIVE_POLICY", details: { requestId: expect.any(String) } } });
+  const tools = page.getByRole("navigation", { name: "Workspace tools" });
+  await tools.getByRole("link", { name: "SponsorWatch Transactions" }).click();
+  await page.getByText("Rejected before submission", { exact: true }).click();
+  await expect(page.getByText("No receipt", { exact: true })).toBeVisible();
+  await expect(page.getByText("No transaction fee", { exact: true }).last()).toBeVisible();
+  await tools.getByRole("link", { name: "SponsorHub Projects & access" }).click();
   await page.getByRole("button", { name: "Revoke key" }).click();
   await page.getByRole("button", { name: "Confirm revoke" }).click();
   await expect(page.getByText("API key revoked.")).toBeVisible();
@@ -210,4 +222,99 @@ test("keeps the blue hero and SDK guide usable on a reduced-motion phone", async
   await expect(page.getByRole("heading", { name: "SponsorKit" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Open workspace navigation" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});
+
+test("follows the site tour through real tools and retains the project between steps", async ({ page }) => {
+  await page.goto("/workspace/signup");
+  await createAccount(page);
+  const start = page.getByRole("button", { name: "Start site tour" });
+  await start.focus();
+  await page.keyboard.press("Enter");
+  const tour = page.getByRole("region", { name: "Site tour" });
+  await expect(tour.getByText("Step 1 of 7", { exact: true })).toBeVisible();
+  await expect(tour.getByRole("heading")).toBeFocused();
+  await tour.getByRole("link", { name: "Next to SponsorHub" }).click();
+  await expect(tour.getByText("Step 2 of 7", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "SponsorHub", exact: true })).toBeVisible();
+  const project = await createProject(page);
+  await expect(tour.getByText("Step 2 of 7", { exact: true })).toBeVisible();
+  await tour.getByRole("link", { name: "Back to Project overview" }).click();
+  await expect(tour.getByText("Step 1 of 7", { exact: true })).toBeVisible();
+  await expect(page.getByText("Managed by SponsorOS", { exact: true })).toBeVisible();
+
+  const nextSteps = [
+    ["SponsorHub", "hub"],
+    ["SponsorFlow", "flow"],
+    ["SponsorSim", "sim"],
+    ["QuotaGuard", "quota"],
+    ["SponsorWatch", "watch"],
+    ["SponsorKit", "kit"],
+  ] as const;
+  let kitProjectsLoading = false;
+  await page.route("**/api/v1/projects", async (route) => {
+    if (route.request().method() === "GET" && new URL(page.url()).pathname === "/workspace/kit") {
+      // Keep the list pending while the user replays the tour from SponsorKit.
+      kitProjectsLoading = true;
+      return;
+    }
+    await route.continue();
+  });
+  for (const [name, route] of nextSteps) {
+    await tour.getByRole("link", { name: "Next to " + name }).click();
+    await expect(page).toHaveURL((url) => url.pathname === "/workspace/" + route && url.searchParams.get("project") === project.id);
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  }
+  await expect(tour.getByText("Step 7 of 7", { exact: true })).toBeVisible();
+  await expect.poll(() => kitProjectsLoading).toBe(true);
+  await tour.getByRole("button", { name: "Finish tour" }).click();
+  await expect(tour).toBeHidden();
+  const replay = page.getByRole("button", { name: "Replay site tour" });
+  await expect(replay).toBeFocused();
+  await replay.click();
+  await expect(tour.getByText("Step 1 of 7", { exact: true })).toBeVisible();
+  await tour.getByRole("button", { name: "Skip tour" }).click();
+  await expect(tour).toBeHidden();
+  await expect(page).toHaveURL((url) => url.pathname === "/workspace" && url.searchParams.get("project") === project.id);
+});
+
+test("reveals module help on hover or focus and dismisses it on Escape", async ({ page }) => {
+  await page.goto("/workspace/kit");
+  const help = page.getByRole("button", { name: "About SponsorKit" });
+  const explanation = page.getByRole("tooltip", { name: /Install the SDK/ });
+  await expect(explanation).toBeHidden();
+  await help.hover();
+  await expect(explanation).toBeVisible();
+  await explanation.hover();
+  await expect(explanation).toBeVisible();
+  await page.getByRole("heading", { name: "SponsorKit", exact: true }).hover();
+  await expect(explanation).toBeHidden();
+  await help.focus();
+  await expect(explanation).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(explanation).toBeHidden();
+  await expect(help).toBeFocused();
+});
+
+test("opens tour and help by tap at phone width with reduced motion", async ({ browser, baseURL }) => {
+  const mobile = await browser.newContext({ baseURL, viewport: { width: 320, height: 812 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+  try {
+    const page = await mobile.newPage();
+    await page.goto("/workspace/signup");
+    await createAccount(page);
+    const help = page.getByRole("button", { name: "About Project overview" });
+    const explanation = page.getByRole("tooltip");
+    await help.tap();
+    await expect(explanation).toBeInViewport({ ratio: 1 });
+    await help.tap();
+    await expect(explanation).toBeHidden();
+    await page.getByRole("button", { name: "Start site tour" }).tap();
+    const tour = page.getByRole("region", { name: "Site tour" });
+    await expect(tour.getByText("Step 1 of 7", { exact: true })).toBeVisible();
+    await tour.getByRole("link", { name: "Next to SponsorHub" }).tap();
+    await expect(tour.getByText("Step 2 of 7", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "SponsorHub", exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  } finally {
+    await mobile.close();
+  }
 });

@@ -31,7 +31,7 @@ forge build --root contracts
 npm run deploy:atlantic
 ```
 
-4. Fund the deployed payer through the organizer-verified Registry procedure. Configure its address and the reference app address. Create a project from your account. Use QuotaGuard's `setProjectLifetimeLimit` to set a positive limit for that project's on-chain key and confirm it on Atlantic. Then set `live_sponsorship: true` on the matching project in MongoDB. This delegates policy and pause writes paid by the managed operator signer, so grant it only to a trusted account. Use a verified explicit gas cap for the A/B/C script.
+4. Fund the deployed payer through the organizer-verified Registry procedure. Configure its address and the reference app address. Use QuotaGuard's `setProjectLifetimeLimit` to confirm a positive limit for the approved project. This delegates policy and pause writes paid by the managed operator signer, so allocate it only to a trusted account. When the project queues publication, SponsorOS reads and records this grant after verifying the vault and project allocation. Users manage their policies through the workspace. Use a verified explicit gas cap for the A/B/C script.
 
 ```sh
 npm run verify:atlantic
@@ -40,3 +40,5 @@ npm run verify:atlantic
 5. Use **Publish policy** in SponsorFlow. The deployment checks the vault and confirmed project allocation before signing. The scheduled publication worker can retry queued requests. Use **Check publication** for an immediate retry. After the version is active, use SponsorSim to check the actual target, calldata and sender. Run `sponsoros verify --live --project <id> --transaction live-call.json` with your owned accounts, then check the receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)
 
 Hosted operators can queue a specific version on behalf of a project at `POST /api/v1/publish-policies`. Use the project's delegated bearer key, `CRON_SECRET` in the `X-SponsorOS-Operations-Key` header and a JSON body with the exact `projectId` and `version`. The route records the request for the project and the action appears in its audit history. Keep both credentials in your secret manager.
+
+An explicit `live_sponsorship: false` records an operator withdrawal. An existing on-chain allocation cannot override that decision through queued publication. Use the on-chain project pause when withdrawing sponsorship to stop existing approvals.

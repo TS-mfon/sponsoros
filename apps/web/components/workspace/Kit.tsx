@@ -127,7 +127,10 @@ export function Kit({ project }: { project?: Project }) {
       <dl className="sdk-methods">
         {methods.map(([method, description]) => <div key={method}><dt><code>{method}</code></dt><dd>{description}</dd></div>)}
       </dl>
-      <External href={docs.protocol}>Pharos native transaction format</External>
+      <div className="button-row">
+        <a className="button button-soft" href="/guides/protocol.html"><BookOpen size={16} aria-hidden="true" /> Pharos sponsorship guide</a>
+        <External href={docs.protocol}>Pharos native transaction format</External>
+      </div>
     </section>
     <section className="panel stack">
       <div className="workflow-title"><span className="icon-tile"><Plug size={18} aria-hidden="true" /></span><div><h2>API and agent integrations</h2><p className="muted">Connect a client to your project or look up the exact response and error fields.</p></div></div>

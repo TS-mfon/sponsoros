@@ -1,12 +1,14 @@
 "use client";
 
 import { ArrowLeft, ArrowRight, Filter, Radio, RefreshCw } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Badge, DefinitionList, EmptyState, JsonBlock, Loading, Notice, PageHeader, TxLink } from "@/components/ui";
 import { type Activity, type Project, type RequestRecord } from "@/lib/api";
 import { datetime, phrs, shortHex, titleCase } from "@/lib/format";
 import { useResource } from "@/lib/use-resource";
+import { viewHref } from "@/lib/views";
 
 const statuses = ["preparing", "prepared", "submission_pending", "submitted", "confirmed", "reverted", "rejected", "failed"];
 
@@ -20,12 +22,17 @@ function recordsPath(project: string, filter: string, cursor: string | null) {
 function RequestRow({ record }: { record: RequestRecord }) {
   const confirmed = record.status === "confirmed";
   const rejected = ["reverted", "rejected", "failed"].includes(record.status);
+  const beforeSubmission = record.status === "rejected" && !record.hash && !record.receipt && !record.submittedAt;
+  const status = beforeSubmission ? "Rejected before submission" : titleCase(record.status);
+  const fee = record.feeWei != null ? phrs(record.feeWei)
+    : beforeSubmission ? "No transaction fee"
+    : record.receipt ? "Settlement pending" : "—";
   return (
     <details className="request-record">
       <summary>
-        <span><strong>{titleCase(record.status)}</strong><small>{datetime(record.createdAt)}</small></span>
+        <span><strong>{status}</strong><small>{datetime(record.createdAt)}</small></span>
         <span className="mono record-target" title={record.transaction?.to}>{shortHex(record.transaction?.to)}</span>
-        <span className="record-fee">{record.feeWei == null ? record.receipt ? "Settlement pending" : "—" : phrs(record.feeWei)}</span>
+        <span className="record-fee">{fee}</span>
         <Badge tone={confirmed ? "positive" : rejected ? "negative" : "neutral"}>{record.code ? titleCase(record.code.toLowerCase()) : titleCase(record.status)}</Badge>
       </summary>
       <div className="request-details stack">
@@ -37,6 +44,8 @@ function RequestRow({ record }: { record: RequestRecord }) {
           { name: "Transaction", value: record.explorerUrl ? <TxLink hash={record.hash} /> : "—" },
           { name: "Reserved in", value: <TxLink hash={record.reservationHash} /> },
           { name: "Confirmed at", value: datetime(record.confirmedAt) },
+          { name: "Transaction fee", value: fee },
+          ...(beforeSubmission ? [{ name: "Transaction receipt", value: "No receipt" }] : []),
         ]} />
         {record.receipt ? <details><summary>Transaction receipt</summary><JsonBlock value={record.receipt} /></details> : null}
         {record.settlement ? <details><summary>Fee settlement evidence</summary><JsonBlock value={record.settlement} /></details> : null}
@@ -108,7 +117,7 @@ export function Watch({ project, projects }: { project: Project; projects: Proje
   }
 
   return <div className="page-stack">
-    <PageHeader title="SponsorWatch" description="Review Atlantic requests, confirmed receipts, and actual sponsor spend.">
+    <PageHeader title="SponsorWatch" description="Review recorded requests, Atlantic receipts, and settled sponsor spend.">
       <button type="button" className="button" onClick={activity.refresh}><RefreshCw size={16} aria-hidden="true" /> Refresh activity</button>
     </PageHeader>
     <form className="panel stack" onSubmit={filterRecords}>
@@ -134,7 +143,7 @@ export function Watch({ project, projects }: { project: Project; projects: Proje
       <section className="panel stack">
         <div className="section-heading"><div className="workflow-title"><span className="icon-tile"><Radio size={16} aria-hidden="true" /></span><h2>Transaction history</h2></div><Badge>{data.requests.length} on this page</Badge></div>
         {data.requests.length ? <div className="request-list">{data.requests.map((row) => <RequestRow key={row.id} record={row} />)}</div> : (
-          <EmptyState title="No activity for this project">Once a request is recorded, its status and available evidence appear here.</EmptyState>
+          <EmptyState title="No activity for this project" action={<Link className="button button-soft" href={viewHref("kit", project.id)}>Open SponsorKit</Link>}>Send a sponsorship request through SponsorKit to record an outcome and any available transaction evidence.</EmptyState>
         )}
         {pages.length || data.cursor ? <div className="button-row">
           {pages.length ? <button className="button button-small" type="button" onClick={() => setPages(pages.slice(0, -1))}><ArrowLeft size={14} aria-hidden="true" /> Previous</button> : null}

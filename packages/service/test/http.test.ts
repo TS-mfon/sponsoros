@@ -193,6 +193,11 @@ test('a withdrawal stops new reservations and queued broadcasts', async () => {
   assert.equal((await send('/reconcile', 'GET', undefined, { authorization: 'Bearer ' + reconcileSecret })).status, 200);
   assert.equal((await send(path + '/eligibility', 'POST', body, headers).then((res) => res.json())).code, 'LIVE_UNAVAILABLE');
   assert.equal((await send(path + '/quotas', 'GET', undefined, headers).then((res) => res.json())).source, 'unavailable');
+  const retry = await send(path + '/requests', 'POST', body, headers);
+  assert.equal(retry.status, 503);
+  const { error } = await retry.json();
+  assert.equal(error.code, 'LIVE_UNAVAILABLE');
+  assert.equal(error.details?.requestId, undefined, 'The existing signed request is not evidence for this denial');
   assert.equal((await send(path + '/requests', 'POST', body, { ...headers, 'idempotency-key': randomUUID() })).status, 503);
   assert.equal(await database.db.collection('sponsorship_requests').countDocuments({ project_id: projectId }), 1);
   assert.equal(chain.preflight.mock.calls.length, 0);
@@ -244,6 +249,43 @@ test('draft settings persist without falsely activating a live policy', async ()
   assert.equal((await send(path + '/simulations', 'GET', undefined, asOperator)).status, 404);
 });
 
+test('records distinct admission rejections for SponsorWatch and replays an idempotent denial', async () => {
+  const { chain } = chainBehavior();
+  const send = server(chain);
+  const owner = await operator(send);
+  const path = await createProject(send, owner, false);
+  const projectId = path.split('/').at(-1)!;
+  const { secret } = await send(path + '/keys', 'POST', { name: 'Activity test' }, owner).then((response) => response.json());
+  const authorization = 'Bearer ' + secret;
+  const firstKey = randomUUID();
+  const attempt = (key: string, transaction = seedTransaction) => send(path + '/requests', 'POST', { transaction }, { authorization, 'idempotency-key': key });
+
+  const preview = await send(path + '/policies/1/preview', 'POST', { transaction: seedTransaction }, { authorization });
+  assert.equal((await preview.json()).eligibility.code, 'ELIGIBLE');
+  const denied = await attempt(firstKey);
+  const { error } = await denied.json();
+  assert.equal(denied.status, 409);
+  assert.equal(error.code, 'NO_ACTIVE_POLICY');
+  assert.equal(typeof error.details?.requestId, 'string');
+  assert.equal((await (await attempt(firstKey)).json()).error.details.requestId, error.details.requestId);
+  assert.equal((await (await attempt(firstKey, { ...seedTransaction, data: '0x12345678' })).json()).error.code, 'IDEMPOTENCY_CONFLICT');
+  assert.equal((await attempt(randomUUID())).status, 409);
+
+  const recorded = await send(path + '/requests/' + error.details.requestId + '?refresh=false', 'GET', undefined, { authorization });
+  const { request } = await recorded.json();
+  assert.equal(request.status, 'rejected');
+  assert.equal(request.hash, null);
+  assert.equal(request.receipt, null);
+  assert.equal(request.feeWei, null);
+  const { totals } = await send('/activity?project=' + projectId + '&status=rejected', 'GET', undefined, owner).then((response) => response.json());
+  assert.equal(totals.requests, 2);
+  assert.equal(totals.rejected, 2);
+  assert.equal(totals.successful, 0);
+  assert.equal(totals.settledSpendWei, '0');
+  assert.equal(chain.reserve.mock.calls.length, 0);
+  assert.equal(chain.broadcast.mock.calls.length, 0);
+});
+
 test('previews saved rules with the project SDK key and performs no on-chain work', async () => {
   const { chain } = chainBehavior();
   const send = server(chain);
@@ -271,10 +313,10 @@ test('previews saved rules with the project SDK key and performs no on-chain wor
 test('queues publication once, supports cancellation, and publishes after hosted funding is ready', async () => {
   const { chain } = chainBehavior();
   const checkFunding = vi.fn<ChainAdapter['checkFunding']>(async () => ({ projectPaused: false }));
+  checkFunding.mockRejectedValue(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'The project is awaiting a confirmed quota.'));
   const send = server({ ...chain, checkFunding });
   const owner = await operator(send);
   const path = await createProject(send, owner, false);
-  const id = path.split('/').at(-1);
   const publish = () => send(path + '/policies/1/publish', 'POST', undefined, owner);
   const queue = async () => {
     const response = await publish();
@@ -292,18 +334,19 @@ test('queues publication once, supports cancellation, and publishes after hosted
   assert.equal((await cancelled.json()).project.pendingPolicyVersion, null);
   await queue();
   assert.equal(chain.publish.mock.calls.length, 0);
-  assert.equal(checkFunding.mock.calls.length, 0);
+  assert.equal(checkFunding.mock.calls.length, 3);
 
-  await database.db.collection('projects').updateOne({ id }, { $set: { live_sponsorship: true } });
   checkFunding.mockRejectedValueOnce(new ServiceError(422, 'POOL_UNAVAILABLE', 'The sponsor vault requires funding.'));
   await queue();
   assert.equal(chain.publish.mock.calls.length, 0);
 
+  checkFunding.mockResolvedValue({ projectPaused: false });
   const cron = () => send('/publish-policies', 'GET', undefined, { authorization: 'Bearer ' + reconcileSecret });
   assert.equal((await cron()).status, 200);
   const ready = await send(path, 'GET', undefined, owner).then((response) => response.json());
   assert.equal(ready.project.activeVersion, 1);
   assert.equal(ready.project.pendingPolicyVersion, null);
+  assert.equal(ready.project.liveSponsorship, true);
   const history = await send(path + '/policies', 'GET', undefined, owner).then((response) => response.json());
   assert.equal(history.policies[0].activationHash, operatorTx);
   assert.equal((await publish()).status, 200);
@@ -313,10 +356,10 @@ test('queues publication once, supports cancellation, and publishes after hosted
 
 test('keeps submitted publication evidence and rejects stale changes to the queue', async () => {
   const { chain } = chainBehavior();
+  chain.checkFunding.mockRejectedValue(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'The project is awaiting a confirmed quota.'));
   const send = server(chain);
   const owner = await operator(send);
   const path = await createProject(send, owner, false);
-  const id = path.split('/').at(-1);
   const publish = (version: number) => send(path + '/policies/' + version + '/publish', 'POST', undefined, owner);
   assert.equal((await publish(1)).status, 202);
   assert.equal((await send(path + '/policies', 'POST', { policy: seedPolicy }, owner)).status, 201);
@@ -324,7 +367,7 @@ test('keeps submitted publication evidence and rejects stale changes to the queu
   assert.equal((await publish(1)).status, 409);
   assert.equal((await send(path + '/policies/1/publish', 'DELETE', undefined, owner)).status, 409);
 
-  await database.db.collection('projects').updateOne({ id }, { $set: { live_sponsorship: true } });
+  chain.checkFunding.mockResolvedValue({ projectPaused: false });
   chain.publish.mockImplementationOnce(async ({ onSubmitted }) => {
     await onSubmitted?.(operatorTx);
     throw new ServiceError(503, 'PUBLICATION_PENDING', 'Waiting for confirmation.');

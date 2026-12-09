@@ -69,7 +69,8 @@ function SetupGuide({ project, latestVersion }: { project?: Project; latestVersi
   );
 }
 
-function NetworkReadiness({ project, readiness, readinessError, onRefresh }: OverviewProps) {
+function NetworkReadiness({ project, readiness, readinessError, onRefresh, latestVersion }: OverviewProps & { latestVersion?: number }) {
+  const waiting = readiness && (!readiness.live || (project && !project.liveSponsorship));
   return (
     <section className="panel panel-accent stack">
       <div className="section-heading">
@@ -81,11 +82,20 @@ function NetworkReadiness({ project, readiness, readinessError, onRefresh }: Ove
         <>
           <DefinitionList entries={[
             { name: "Chain ID", value: <span className="mono">{readiness.chainId}</span> },
-            { name: "Hosted service", value: <Badge tone={readiness.live ? "positive" : "notice"}>{readiness.live ? "Ready" : "Setup required"}</Badge> },
-            ...(project ? [{ name: "Project sponsor", value: <Badge tone={project.liveSponsorship ? "positive" : "neutral"}>{project.liveSponsorship ? "Provisioned" : "Awaiting setup"}</Badge> }] : []),
+            { name: "Provider", value: "Managed by SponsorOS" },
+            { name: "Provider status", value: <Badge tone={readiness.live ? "positive" : "notice"}>{readiness.live ? "Available" : "Waiting for SponsorOS"}</Badge> },
+            ...(project ? [{ name: "Project sponsor", value: <Badge tone={project.liveSponsorship ? "positive" : "neutral"}>{project.liveSponsorship ? "Connected" : "Connection pending"}</Badge> }] : []),
           ]} />
-          {project && (!project.liveSponsorship || !readiness.live) ? (
-            <p className="muted small">Save and test drafts while hosted sponsorship is being configured. SponsorFlow shows the publication status.</p>
+          {waiting ? (
+            <p className="muted small">Save and preview policies while SponsorOS prepares live sponsorship.</p>
+          ) : null}
+          {project && (waiting || project.pendingPolicyVersion) ? (
+            <div className="button-row">
+              {project.pendingPolicyVersion ? <Link className="button button-soft button-small" href={viewHref("flow", project.id)}>Track queued publication</Link> : null}
+              {latestVersion ? (
+                <Link className="button button-small" href={viewHref("sim", project.id) + "&version=" + latestVersion}><FlaskConical size={15} aria-hidden="true" /> Preview saved policy</Link>
+              ) : !project.pendingPolicyVersion ? <Link className="button button-soft button-small" href={viewHref("flow", project.id)}>Open SponsorFlow</Link> : null}
+            </div>
           ) : null}
         </>
       ) : !readinessError ? <Loading>Checking readiness</Loading> : null}
@@ -138,7 +148,7 @@ export function Overview({ project, readiness, readinessError, onRefresh }: Over
       <div className="overview-grid">
         <SetupGuide project={project} latestVersion={policies.data?.policies[0]?.version} />
         <div className="overview-rail">
-          <NetworkReadiness project={project} readiness={readiness} readinessError={readinessError} onRefresh={onRefresh} />
+          <NetworkReadiness project={project} readiness={readiness} readinessError={readinessError} onRefresh={onRefresh} latestVersion={policies.data?.policies[0]?.version} />
           {project ? <ProjectActivity key={project.id} project={project} /> : null}
         </div>
       </div>

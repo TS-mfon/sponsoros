@@ -231,7 +231,7 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
           <span className="icon-tile"><Rocket size={20} aria-hidden="true" /></span>
           <div className="workflow-copy">
             <h2 id="publication-heading">{pending ? "Publication requested for version " + pending : "Publish version " + candidate}</h2>
-            <p>{submitted ? "The policy transaction has been submitted. SponsorOS checks Atlantic for confirmation." : pending ? "SponsorOS will retry once the hosted sponsor has funding for this project. You can preview the saved rules now." : "SponsorOS checks the sponsor, submits the policy and marks it active after Atlantic confirms it."}</p>
+            <p>{submitted ? "The policy transaction has been submitted. SponsorOS checks Atlantic for confirmation." : pending ? "SponsorOS manages the provider and retries publication when your project’s sponsorship is ready. You can preview the saved rules while it waits." : "SponsorOS submits the policy through its managed provider and marks it active after Atlantic confirms it."}</p>
             {submitted ? <TxLink hash={submitted} label="View submitted publication" /> : null}
             <div className="button-row">
               <button className="button button-primary" type="button" disabled={busy} onClick={() => publication(candidate)}>{pending ? <Clock3 size={16} aria-hidden="true" /> : <Rocket size={16} aria-hidden="true" />}{busy ? "Checking publication…" : pending ? "Check publication" : "Publish policy"}</button>
@@ -240,7 +240,7 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
               {pending && !submitted && next && next.version > pending ? <button className="button button-quiet" type="button" disabled={busy} onClick={() => publication(next.version)}>Request version {next.version} instead</button> : null}
             </div>
           </div>
-          <Badge tone="notice">{submitted ? "Awaiting confirmation" : pending ? "Waiting for sponsor" : "Saved draft"}</Badge>
+          <Badge tone="notice">{submitted ? "Awaiting confirmation" : pending ? "Publication queued" : "Saved draft"}</Badge>
         </section>
       ) : null}
       {status ? <Notice tone={status.error ? "negative" : "positive"}>{status.text}</Notice> : null}

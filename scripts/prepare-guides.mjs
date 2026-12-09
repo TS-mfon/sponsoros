@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked } from "marked";
 
@@ -9,6 +9,7 @@ const output = join(root, "apps/web/public/guides");
 mkdirSync(output, { recursive: true });
 
 const guides = [
+  ["docs/PROTOCOL.md", "protocol.html", "Native sponsorship protocol"],
   ["SDK_DOCUMENTATION.md", "sdk.html", "SponsorKit integration guide"],
   ["API_REFERENCE.md", "api.html", "SponsorOS HTTP API"],
   ["MCP.md", "mcp.html", "SponsorOS MCP"],
@@ -17,17 +18,18 @@ const guides = [
 const pages = new Map(guides.map(([source, name]) => [source, name]));
 const attribute = (value) => value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
-function render(source, name, title) {
+function render(source, input, name, title) {
   const headings = new Map();
   const parser = new Marked({
     renderer: {
       link(token) {
         if (/^(?:https?:\/\/|mailto:|[#/])/.test(token.href)) return false;
         const [file, anchor] = token.href.split("#", 2);
-        const target = pages.get(file);
+        const path = posix.join(posix.dirname(input), file);
+        const kind = file.endsWith("/") ? "tree" : "blob";
+        const target = pages.get(path) ?? `https://github.com/TS-mfon/sponsoros/${kind}/main/${path}`;
         const label = this.parser.parseInline(token.tokens);
-        if (target) return `<a href="${attribute(target + (anchor ? "#" + anchor : ""))}">${label}</a>`;
-        return `<span title="${attribute(token.href)}">${label}</span>`;
+        return `<a href="${attribute(target + (anchor ? "#" + anchor : ""))}">${label}</a>`;
       },
       heading({ depth, text, tokens }) {
         const slug = text.toLowerCase().replace(/[^a-z\d\s-]+/g, "").trim().replace(/\s+/g, "-") || "section";
@@ -63,7 +65,7 @@ table{display:block;overflow:auto;border-collapse:collapse;font-size:.9rem}th,td
 
 for (const [input, target, title] of guides) {
   const source = readFileSync(join(root, input), "utf8");
-  writeFileSync(join(output, target), render(source, target, title));
+  writeFileSync(join(output, target), render(source, input, target, title));
 }
 
 execFileSync("tar", ["-czf", join(output, "sponsoros-skill.tgz"), "-C", join(root, "skills"), "sponsoros"]);

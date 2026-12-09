@@ -13,6 +13,7 @@ import { useResource } from "@/lib/use-resource";
 import { type View, viewHref, views } from "@/lib/views";
 import { AccountAccess, type AccessMode } from "./AccountAccess";
 import { Overview } from "./Overview";
+import { WorkspaceGuidance } from "./WorkspaceGuidance";
 
 function LoadingTool() {
   return <Loading>Loading tool</Loading>;
@@ -70,6 +71,7 @@ export function Workspace({ view }: { view: View | AccessMode }) {
   const items = projects.data?.projects ?? [];
   const requested = search.get("project");
   const project = requested ? items.find((item) => item.id === requested) : items.find((item) => !item.archived) ?? items[0];
+  const navigationProjectId = project?.id ?? (projects.loading || projects.error ? requested ?? undefined : undefined);
   const [menuOpen, setMenuOpen] = useState(false);
   const drawer = useRef<HTMLDialogElement>(null);
   const drawerClose = useRef<HTMLButtonElement>(null);
@@ -203,7 +205,7 @@ export function Workspace({ view }: { view: View | AccessMode }) {
     <div className="workspace">
       <aside className="sidebar">
         <div className="sidebar-brand"><Brand /></div>
-        <WorkspaceNavigation view={view} projectId={project?.id} signedIn={Boolean(account)} />
+        <WorkspaceNavigation view={view} projectId={navigationProjectId} signedIn={Boolean(account)} />
         {sessionActions}
       </aside>
       <dialog
@@ -219,7 +221,7 @@ export function Workspace({ view }: { view: View | AccessMode }) {
             <Brand />
             <button className="button button-quiet icon-button" type="button" ref={drawerClose} aria-label="Close workspace navigation" onClick={closeMenu}><X size={20} aria-hidden="true" /></button>
           </div>
-          {menuOpen ? <WorkspaceNavigation view={view} projectId={project?.id} signedIn={Boolean(account)} onNavigate={closeMenu} /> : null}
+          {menuOpen ? <WorkspaceNavigation view={view} projectId={navigationProjectId} signedIn={Boolean(account)} onNavigate={closeMenu} /> : null}
           {menuOpen ? sessionActions : null}
         </div>
       </dialog>
@@ -229,7 +231,7 @@ export function Workspace({ view }: { view: View | AccessMode }) {
             <Menu size={20} aria-hidden="true" />
           </button>
           <div className="topbar-title">
-            {account ? <span className="topbar-home"><Link href={viewHref("overview", project?.id)}>Workspace</Link><ChevronRight size={14} aria-hidden="true" /></span> : null}
+            {account ? <span className="topbar-home"><Link href={viewHref("overview", navigationProjectId)}>Workspace</Link><ChevronRight size={14} aria-hidden="true" /></span> : null}
             <span>{nav?.name}</span>
           </div>
           <div className="topbar-context">
@@ -249,7 +251,10 @@ export function Workspace({ view }: { view: View | AccessMode }) {
             </a>
           </div>
         </header>
-        <main className="workspace-content" id="main-content">{content()}</main>
+        <main className="workspace-content" id="main-content">
+          <WorkspaceGuidance view={activeView} projectId={navigationProjectId} signedIn={Boolean(account)} />
+          {content()}
+        </main>
       </div>
     </div>
   );

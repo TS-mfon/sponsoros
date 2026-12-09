@@ -65,6 +65,7 @@ export async function initializeDatabase(db: Database) {
       { key: { chain_project_id: 1, created_at: -1 } },
       { key: { 'intent.sender': 1, created_at: -1 } },
       { key: { 'intent.to': 1, created_at: -1 } },
+      { key: { expires_at: 1 }, expireAfterSeconds: 0 },
     ]),
     db.collection('audit_events').createIndex({ project_id: 1, created_at: -1 }),
     db.collection('rate_windows').createIndexes([
