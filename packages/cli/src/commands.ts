@@ -30,7 +30,7 @@ const options = {
 
 const usage = 'Usage: sponsoros <command> [action] [options]\n' +
   '  health | readiness | session\n' +
-  '  verify [--live --project <id> --transaction <json>]\n' +
+  '  verify [--project <id>] [--live --transaction <json>]\n' +
   '  account create\n' +
   '  project list|get|create|edit|archive|restore\n' +
   '  policy list|validate|create|activate\n' +

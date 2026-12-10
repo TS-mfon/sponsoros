@@ -41,6 +41,14 @@ async function checkPolicy(api: CliApi, projectId: string) {
   }
 }
 
+export async function verifyPublication(api: CliApi, projectId: string, run: RunCheck) {
+  if (!await run(liveOperations[0], () => checkPolicy(api, projectId))) return false;
+  return run(liveOperations[1], async () => {
+    const quota = record(await api.request(projectPath(projectId) + '/quotas', operator));
+    assert.equal(quota.source, 'onchain');
+  });
+}
+
 export async function verifyLive(api: CliApi, options: LiveCheckOptions, run: RunCheck, block: BlockCheck) {
   const { projectId, env } = options;
   const account = sender(env);
@@ -49,8 +57,6 @@ export async function verifyLive(api: CliApi, options: LiveCheckOptions, run: Ru
   if (address(options.transaction.sender, 'Transaction sender').toLowerCase() !== account.address.toLowerCase()) {
     throw new CliError('The signing wallet does not match the transaction sender.', 'SIGNER_MISMATCH');
   }
-  if (!await run(liveOperations[0], () => checkPolicy(api, projectId))) return undefined;
-
   const keys = projectPath(projectId) + '/keys';
   let keyId: string | undefined;
   let apiKey: string | undefined;
@@ -65,9 +71,6 @@ export async function verifyLive(api: CliApi, options: LiveCheckOptions, run: Ru
     if (!issued || !apiKey) return undefined;
 
     const sdk = sponsorKit(api, projectId, apiKey, env, options.fetcher);
-    await run(liveOperations[1], async () => {
-      assert.equal((await sdk.getQuota(account.address)).source, 'onchain');
-    });
     const input = { account, transaction, idempotencyKey: randomUUID() };
     const allowed = await run(liveOperations[2], async () => {
       assert.equal((await sdk.checkEligibility({ account, transaction })).eligible, true);

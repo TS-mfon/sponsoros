@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Filter, Radio, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { CopyButton } from "@/components/CopyButton";
 import { Badge, DefinitionList, EmptyState, JsonBlock, Loading, Notice, PageHeader, TxLink } from "@/components/ui";
 import { type Activity, type Project, type RequestRecord } from "@/lib/api";
 import { datetime, phrs, shortHex, titleCase } from "@/lib/format";
@@ -38,10 +39,11 @@ function RequestRow({ record }: { record: RequestRecord }) {
       <div className="request-details stack">
         {record.message ? <p className="muted">{record.message}</p> : null}
         <DefinitionList entries={[
+          { name: "Request ID", value: <span className="button-row"><code className="breakable">{record.id}</code><CopyButton value={record.id} label="Copy request ID" /></span> },
           { name: "Sender", value: <code className="breakable">{record.transaction?.sender ?? "—"}</code> },
           { name: "Target", value: <code className="breakable">{record.transaction?.to ?? "—"}</code> },
           { name: "Payer", value: <code className="breakable">{record.feePayer ?? "—"}</code> },
-          { name: "Transaction", value: record.explorerUrl ? <TxLink hash={record.hash} /> : "—" },
+          { name: "Atlantic transaction", value: record.hash && record.explorerUrl ? <span className="button-row"><TxLink hash={record.hash} /><CopyButton value={record.hash} label="Copy transaction hash" /></span> : "—" },
           { name: "Reserved in", value: <TxLink hash={record.reservationHash} /> },
           { name: "Confirmed at", value: datetime(record.confirmedAt) },
           { name: "Transaction fee", value: fee },

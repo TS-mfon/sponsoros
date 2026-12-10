@@ -96,7 +96,7 @@ export async function eligibility(db: Database, project: ProjectRow, transaction
 
 export async function quotas(db: Database, project: ProjectRow, wallet?: Address, chain?: ChainAdapter) {
   const active = await activePolicy(db, project);
-  if (project.live_sponsorship === true && active?.activationHash && chain?.enabled) return chain.quotas({ ...active, wallet });
+  if (project.live_sponsorship === true && active?.activationHash && chain?.policyPublication) return chain.quotas({ ...active, wallet });
   return {
     source: 'unavailable', paused: project.paused, limits: active ? policyLimits(active.policy) : null,
     message: active ? offline.message : 'Activate a policy to see its configured limits.',

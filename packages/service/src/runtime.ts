@@ -12,7 +12,7 @@ function initializeService() {
   if (!uri) {
     return async (request: Request): Promise<Response> => new URL(request.url).pathname === '/api/v1/readiness'
       ? json({
-        network: 'pharos-atlantic', chainId: 688689, live: false, operatorAvailable: false,
+        network: 'pharos-atlantic', chainId: 688689, policyPublication: false, live: false, operatorAvailable: false,
         blockers: ['Configure the managed MongoDB connection.', ...chain.blockers ?? []],
       })
       : json({ error: { code: 'DATABASE_UNAVAILABLE', message: 'The managed MongoDB connection is unavailable.' } }, 503);

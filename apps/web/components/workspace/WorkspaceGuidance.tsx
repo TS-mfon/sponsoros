@@ -16,24 +16,24 @@ const viewNames = Object.fromEntries(views.map(({ id, name }) => [id, name])) as
 const guidance: Record<View, { title: string; instruction: string; help: string; needsProject?: string }> = {
   overview: {
     title: "Find your next step",
-    instruction: "The overview links your setup steps and shows whether your project can use SponsorOS’s managed Atlantic provider.",
-    help: "Follow setup, see which policy is published, and check the managed provider before you send a live request.",
+    instruction: "Start with the main action on this page. It follows your project as you save rules, test them, and connect the SDK.",
+    help: "See your next setup step, check which actions Atlantic supports, and review your project’s request activity.",
   },
   hub: {
     title: "Register your dApp",
-    instruction: "Review your project details and create an API key for a trusted server integration when you’re ready.",
+    instruction: "Open your project to review its policies and manage private API keys for your server.",
     needsProject: "Create a project with the form below. Your selected project follows you through the rest of the tour.",
     help: "Create and select projects, manage their settings, and issue or revoke project-scoped API keys.",
   },
   flow: {
     title: "Decide which calls qualify",
-    instruction: "Choose permitted wallets and calls, then set their caps. Save a draft to preview it, or use Save and activate when the Atlantic provider is available.",
-    needsProject: "SponsorFlow saves the rules for a project. Create or choose a project in SponsorHub to try the policy builder.",
+    instruction: "Choose the wallets and calls to cover and set a spending limit. Save a draft to test your rules before publishing them.",
+    needsProject: "Create or choose a project before you set its sponsorship rules.",
     help: "Configure allowed wallets, contract selectors, and budgets. A saved version is a draft until Atlantic confirms its publication.",
   },
   sim: {
     title: "Preview an exact call",
-    instruction: "Select a saved version and fill in the public sender, target, and call data. A draft preview evaluates the rules without broadcasting a transaction.",
+    instruction: "Choose a saved version, select Load saved call, and preview the rules. You can also enter your own sender, contract, and call data.",
     needsProject: "SponsorSim evaluates an exact call against a saved draft or published policy. Choose a project before entering the call.",
     help: "Draft previews check saved rules. Live preflight also reads Atlantic state. Both return a decision before submission.",
   },
@@ -51,7 +51,7 @@ const guidance: Record<View, { title: string; instruction: string; help: string;
   },
   kit: {
     title: "Connect your application",
-    instruction: "Download the SDK and copy the server integration using your project ID and project key. Start with the preview example before sending on Atlantic.",
+    instruction: "Install the SDK and run the connection example with your project ID and a private API key. Then test a saved policy with a public wallet address.",
     help: "Install the SDK, preview a saved policy with a public wallet address, and use an authorized sender signer for live requests.",
   },
 };

@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { ArrowUpRight, Braces, ChevronDown, ChevronRight, CircleUserRound, FlaskConical, FolderClosed, House, LogOut, Menu, Radar, Shield, SlidersHorizontal, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Brand, EmptyState, Loading, Notice } from "@/components/ui";
@@ -30,8 +30,8 @@ const icons = { overview: House, flow: SlidersHorizontal, quota: Shield, watch: 
 const navItems = new Map(views.map((item) => [item.id, item]));
 const navGroups: { label?: string; items: View[] }[] = [
   { items: ["overview"] },
-  { label: "Build", items: ["hub", "flow", "sim", "kit"] },
-  { label: "Operate", items: ["quota", "watch"] },
+  { label: "Set up", items: ["hub", "flow", "sim", "kit"] },
+  { label: "Monitor", items: ["quota", "watch"] },
 ];
 
 function WorkspaceNavigation({ view, projectId, signedIn, onNavigate }: { view: View; projectId?: string; signedIn: boolean; onNavigate?: () => void }) {
@@ -49,7 +49,7 @@ function WorkspaceNavigation({ view, projectId, signedIn, onNavigate }: { view: 
               return (
                 <Link className="tool-link" aria-current={view === id ? "page" : undefined} key={id} href={viewHref(id, projectId)} onClick={onNavigate}>
                   <span className="tool-icon"><Icon size={18} aria-hidden="true" /></span>
-                  <span className="tool-name">{item.name}{"subtitle" in item ? <small>{item.subtitle}</small> : null}</span>
+                  <span className="tool-name">{item.navigationLabel}{id !== "overview" ? <small>{item.name}</small> : null}</span>
                 </Link>
               );
             })}
@@ -61,7 +61,6 @@ function WorkspaceNavigation({ view, projectId, signedIn, onNavigate }: { view: 
 }
 
 export function Workspace({ view }: { view: View | AccessMode }) {
-  const router = useRouter();
   const search = useSearchParams();
   const session = useResource<Session>("/session");
   const account = session.data?.role === "operator" ? session.data.account : undefined;
@@ -135,7 +134,7 @@ export function Workspace({ view }: { view: View | AccessMode }) {
 
   function projectChanged(id: string) {
     closeMenu();
-    router.push(viewHref(activeView, id));
+    if (id !== requested) window.history.pushState(null, "", viewHref(activeView, id));
   }
 
   function projectSaved(updated?: Project) {
@@ -146,15 +145,15 @@ export function Workspace({ view }: { view: View | AccessMode }) {
       projects.replace({ projects: next });
     }
     projects.refresh();
-    if (updated && updated.id !== project?.id) router.push(viewHref("hub", updated.id));
+    if (updated && updated.id !== project?.id) projectChanged(updated.id);
   }
 
   function content() {
-    if (view === "kit") return <Kit project={project} />;
+    if (view === "kit") return <Kit key={project?.id ?? "public"} project={project} signedIn={Boolean(account)} />;
     if (projects.error && !project) return <Notice tone="negative">{projects.error} <button className="text-link" type="button" onClick={projects.refresh}>Retry</button></Notice>;
     if (projects.loading) return <Loading>Loading projects</Loading>;
     if (requested && !project) return (
-      <EmptyState title="Project unavailable" action={<Link className="button button-primary" href={viewHref("hub")}>Open SponsorHub</Link>}>
+      <EmptyState title="Project unavailable" action={<Link className="button button-primary" href={viewHref("hub")}>Open projects</Link>}>
         Select a project from your workspace.
       </EmptyState>
     );
@@ -162,7 +161,7 @@ export function Workspace({ view }: { view: View | AccessMode }) {
     if (view === "hub") return <Hub key={project?.id ?? "new"} project={project} projects={items} onSelect={projectChanged} onSave={projectSaved} />;
     if (!project) {
       return (
-        <EmptyState title="Create a project to continue" action={<Link className="button button-primary" href={viewHref("hub")}>Open SponsorHub</Link>}>
+        <EmptyState title="Create a project to continue" action={<Link className="button button-primary" href={viewHref("hub")}>Create a project</Link>}>
           Create a project to configure policies, preflight transactions, and inspect sponsorship activity.
         </EmptyState>
       );
@@ -232,7 +231,7 @@ export function Workspace({ view }: { view: View | AccessMode }) {
           </button>
           <div className="topbar-title">
             {account ? <span className="topbar-home"><Link href={viewHref("overview", navigationProjectId)}>Workspace</Link><ChevronRight size={14} aria-hidden="true" /></span> : null}
-            <span>{nav?.name}</span>
+            <span>{nav?.navigationLabel}</span>
           </div>
           <div className="topbar-context">
             {items.length ? (

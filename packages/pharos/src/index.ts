@@ -42,6 +42,7 @@ export interface SponsorshipInput {
 }
 
 export type EligibilityInput = Pick<SponsorshipInput, "transaction"> & { account: { address: Address } };
+export type PreflightInput = Pick<SponsorshipInput, "transaction"> & { sender: Address };
 
 export interface Eligibility {
   eligible: boolean;
@@ -54,6 +55,7 @@ export interface Readiness {
   network: "pharos-atlantic";
   chainId: 688689;
   live: boolean;
+  policyPublication?: boolean;
   operatorAvailable: boolean;
   blockers: string[];
 }
@@ -146,10 +148,10 @@ export interface SponsorshipRequest {
 }
 
 export interface SponsorOSOptions {
-  baseUrl: string;
+  baseUrl?: string;
   projectId: string;
   apiKey: string;
-  network: "pharos-atlantic";
+  network?: "pharos-atlantic";
   sponsorAddress?: Address;
   fetch?: typeof fetch;
   requestTimeoutMs?: number;
@@ -170,6 +172,7 @@ const maxUint256 = (1n << 256n) - 1n;
 const zeroAddress = "0x0000000000000000000000000000000000000000";
 const identifierPattern = /^[a-zA-Z0-9_-]{1,96}$/;
 const atlanticExplorer = "https://atlantic.pharosscan.xyz/tx/";
+const hostedOrigin = "https://sponsoros-lime.vercel.app";
 
 function decimal(value: unknown, limit = maxUint256): value is string {
   return typeof value === "string" && value.length <= 78 && /^(0|[1-9][0-9]*)$/.test(value) && BigInt(value) <= limit;
@@ -287,6 +290,10 @@ function callFor(input: EligibilityInput): SponsorshipIntent {
   return { to, data, value, gasLimit, maxFeePerGas, maxPriorityFeePerGas, sender };
 }
 
+function withSenderAddress(input: PreflightInput): EligibilityInput {
+  return { account: { address: input?.sender }, transaction: input?.transaction };
+}
+
 function verifiedEnvelope(prepared: Record<string, unknown>, request: ReturnType<typeof callFor>, payer?: Address) {
   if (!record(prepared.transaction) || !hash(prepared.senderDigest)) invalidResponse("native transaction data");
   let transaction: NativeTransaction;
@@ -341,6 +348,20 @@ async function signEnvelope(account: SenderSigner, envelope: ReturnType<typeof v
 export class SponsorOS {
   readonly network = "pharos-atlantic";
   readonly projectId: string;
+  readonly project = { get: this.getProject.bind(this) } as const;
+  readonly policies = {
+    list: this.listPolicies.bind(this),
+    preview: (version: number, input: PreflightInput) => this.previewPolicy(version, withSenderAddress(input)),
+  } as const;
+  readonly sponsorship = {
+    check: (input: PreflightInput) => this.checkEligibility(withSenderAddress(input)),
+    send: this.sponsor.bind(this),
+  } as const;
+  readonly requests = {
+    get: this.getTransaction.bind(this),
+    wait: this.waitForConfirmation.bind(this),
+  } as const;
+  readonly quotas = { get: this.getQuota.bind(this) } as const;
   readonly #baseUrl: string;
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
@@ -348,7 +369,8 @@ export class SponsorOS {
   readonly #requestTimeoutMs: number;
 
   constructor(options: SponsorOSOptions) {
-    if (options?.network !== this.network || typeof options.apiKey !== "string" || !/^[\x21-\x7e]+$/.test(options.apiKey)) {
+    if (!options || (options.network !== undefined && options.network !== this.network) ||
+        typeof options.apiKey !== "string" || !/^[\x21-\x7e]+$/.test(options.apiKey)) {
       throw new SponsorOSError("INVALID_CONFIGURATION", "Provide a Pharos Atlantic network and a project API key.");
     }
     if (options.sponsorAddress && !address(options.sponsorAddress)) {
@@ -359,7 +381,7 @@ export class SponsorOS {
       throw new SponsorOSError("INVALID_CONFIGURATION", "The request timeout must be a positive millisecond integer.");
     }
     this.projectId = identifier(options.projectId, "project ID");
-    this.#baseUrl = serviceUrl(options.baseUrl) + "/api/v1";
+    this.#baseUrl = serviceUrl(options.baseUrl === undefined ? hostedOrigin : options.baseUrl) + "/api/v1";
     this.#apiKey = options.apiKey;
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#sponsorAddress = options.sponsorAddress;
@@ -369,6 +391,7 @@ export class SponsorOS {
   async getReadiness(): Promise<Readiness> {
     const reply = await this.#request("/readiness", { publicEndpoint: true });
     if (reply.network !== this.network || reply.chainId !== chainId || typeof reply.live !== "boolean" ||
+        (reply.policyPublication !== undefined && typeof reply.policyPublication !== "boolean") ||
         typeof reply.operatorAvailable !== "boolean" || !Array.isArray(reply.blockers) ||
         !reply.blockers.every((blocker) => typeof blocker === "string")) invalidResponse("deployment readiness");
     return reply as unknown as Readiness;

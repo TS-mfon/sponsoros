@@ -97,7 +97,8 @@ describe('SponsorOS account CLI', () => {
     let allocatedProjectId: string;
     const chain = {
       enabled: true,
-      checkFunding: vi.fn(async (id: string) => {
+      policyPublication: true,
+      checkAllocation: vi.fn(async (id: string) => {
         if (id !== allocatedProjectId) throw new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Funding is unavailable.');
         return { projectPaused: false };
       }),
@@ -120,7 +121,8 @@ describe('SponsorOS account CLI', () => {
       }),
     } satisfies ChainAdapter;
     const fetcher = transport(chain);
-    const env = { ...accountEnvironment(), ATLANTIC_SENDER_PRIVATE_KEY: privateKey, SPONSOROS_SPONSOR_ADDRESS: payer };
+    const readEnv = accountEnvironment();
+    const env = { ...readEnv, ATLANTIC_SENDER_PRIVATE_KEY: privateKey, SPONSOROS_SPONSOR_ADDRESS: payer };
     await runCommand(['account', 'create'], env, fetcher);
     const created = await runCommand(['project', 'create', '--name', 'Atlantic integration fixture'], env, fetcher);
     const projectId = (created.body as { project: { id: string } }).project.id;
@@ -130,6 +132,18 @@ describe('SponsorOS account CLI', () => {
     await Promise.all([writeFile(policyFile, JSON.stringify(policy)), writeFile(callFile, JSON.stringify(transaction))]);
     await runCommand(['policy', 'create', '--project', projectId, '--policy', policyFile], env, fetcher);
     await runCommand(['policy', 'activate', '--project', projectId, '--version', '1'], env, fetcher);
+
+    const publicationOnly = transport({ ...chain, enabled: false });
+    const read = await runCommand(['verify', '--project', projectId], readEnv, publicationOnly);
+    expect(read).toMatchObject({ body: { liveProjectId: projectId }, exitCode: 2 });
+    const { checks } = read.body as { checks: { operation: string; status: string }[] };
+    expect(checks.filter((check) => check.status === 'failed')).toEqual([]);
+    expect(checks).toEqual(expect.arrayContaining([
+      { operation: 'SponsorFlow read published Atlantic policy', status: 'passed' },
+      { operation: 'QuotaGuard read live allowance', status: 'passed' },
+      expect.objectContaining({ operation: 'SponsorKit prepare and attach native signature', status: 'blocked' }),
+    ]));
+    expect(chain.reserve).not.toHaveBeenCalled();
 
     const verified = await runCommand(['verify', '--live', '--project', projectId, '--transaction', callFile], env, fetcher);
     expect(verified).toMatchObject({ body: { liveProjectId: projectId, nativeHash: hash }, exitCode: 0 });
@@ -174,8 +188,13 @@ describe('SponsorOS account CLI', () => {
     await expect(runCommand(['preflight', '--transaction', transactionPath, ...args], projectEnv, fetcher)).resolves.toMatchObject({
       body: { eligible: false, code: 'NO_ACTIVE_POLICY' },
     });
-    await expect(runCommand(['sponsor', 'prepare', '--transaction', transactionPath, '--idempotency-key', randomUUID(), ...args], projectEnv, fetcher)).rejects.toMatchObject({
-      code: 'NO_ACTIVE_POLICY', status: 409,
+    const idempotencyKey = randomUUID();
+    const rejection = await runCommand(['sponsor', 'prepare', '--transaction', transactionPath, '--idempotency-key', idempotencyKey, ...args], projectEnv, fetcher)
+      .catch((error: unknown) => error);
+    expect(rejection).toMatchObject({ code: 'NO_ACTIVE_POLICY', status: 409, details: { requestId: expect.any(String), idempotencyKey } });
+    const { details } = rejection as { details: { requestId: string } };
+    await expect(runCommand(['sponsor', 'status', '--request', details.requestId, ...args], projectEnv, fetcher)).resolves.toMatchObject({
+      body: { id: details.requestId, status: 'rejected', code: 'NO_ACTIVE_POLICY', hash: null, receipt: null },
     });
 
     await runCommand(['key', 'revoke', '--key', issuedId, ...args], verificationLocal, fetcher);

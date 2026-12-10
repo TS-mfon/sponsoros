@@ -23,6 +23,17 @@ const version = { version: 1, policy, createdAt, activationHash: null };
 const submittedHash = "0x" + "ab".repeat(32);
 
 describe("deployment and project metadata", () => {
+  it("reads a project from the hosted Atlantic origin with only project credentials", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ project }));
+    const client = new SponsorOS({ projectId, apiKey: "example-key", fetch: fetcher });
+
+    await expect(client.project.get()).resolves.toEqual(project);
+    expect(client.network).toBe("pharos-atlantic");
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(url).toBe("https://sponsoros-lime.vercel.app/api/v1/projects/" + projectId);
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer example-key");
+  });
+
   it("reads readiness from the public, uncached deployment API without sending the API key", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(readiness));
     const client = new SponsorOS({ ...config, fetch: fetcher });
@@ -31,6 +42,21 @@ describe("deployment and project metadata", () => {
     expect(url).toBe(endpoint + "/api/v1/readiness");
     expect(new Headers(init?.headers).has("authorization")).toBe(false);
     expect(init).toMatchObject({ cache: "no-store", credentials: "omit" });
+  });
+
+  it.each([true, false])("reports policy publication readiness independently of native execution (%s)", async (policyPublication) => {
+    const response = { ...readiness, policyPublication };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(response));
+    const client = new SponsorOS({ ...config, fetch: fetcher });
+
+    await expect(client.getReadiness()).resolves.toEqual(response);
+  });
+
+  it.each([null, "true"])("rejects a malformed policy publication flag (%s)", async (policyPublication) => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ...readiness, policyPublication }));
+    const client = new SponsorOS({ ...config, fetch: fetcher });
+
+    await expect(client.getReadiness()).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
 
   it("discovers the configured project and its draft policy using the same project key", async () => {

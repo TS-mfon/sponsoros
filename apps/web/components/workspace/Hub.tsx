@@ -9,6 +9,7 @@ import { apiRequest, projectPath, type AccessKey, type PolicyVersion, type Proje
 import { datetime, errorMessage, externalUrl } from "@/lib/format";
 import { useResource } from "@/lib/use-resource";
 import { viewHref } from "@/lib/views";
+import { ProjectKeyForm } from "./ProjectKeyForm";
 
 interface HubProps {
   project?: Project;
@@ -61,7 +62,6 @@ function AccessKeys({ project }: { project: Project }) {
   const section = useRef<HTMLElement>(null);
   const url = projectPath(project.id) + "/keys";
   const resource = useResource<{ keys: AccessKey[] }>(url);
-  const [secret, setSecret] = useState("");
   const [message, setMessage] = useState<{ text: string; error?: boolean }>();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<string>();
@@ -69,24 +69,6 @@ function AccessKeys({ project }: { project: Project }) {
   useEffect(() => {
     if (window.location.hash === "#api-keys") section.current?.scrollIntoView();
   }, []);
-
-  async function createKey(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const name = String(new FormData(form).get("name") ?? "").trim();
-    setBusy(true);
-    setMessage(undefined);
-    try {
-      const result = await apiRequest<{ key: AccessKey; secret: string }>(url, { method: "POST", body: { name } });
-      form.reset();
-      setSecret(result.secret);
-      resource.refresh();
-    } catch (issue) {
-      setMessage({ text: errorMessage(issue), error: true });
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function revoke(id: string) {
     setBusy(true);
@@ -106,19 +88,7 @@ function AccessKeys({ project }: { project: Project }) {
   return (
     <section className="panel stack" id="api-keys" ref={section}>
       <div className="section-heading"><div><h2 className="inline-title"><KeyRound size={19} aria-hidden="true" />API keys</h2><p className="muted">Project keys authenticate SDK requests. Keep them in server-side code.</p></div></div>
-      {project.archived ? null : (
-        <form className="inline-form" onSubmit={createKey}>
-          <label className="field"><span>Key name</span><input name="name" maxLength={80} placeholder="Server integration" required /></label>
-          <button className="button button-primary" disabled={busy}><KeyRound size={16} aria-hidden="true" />{busy ? "Working…" : "Create API key"}</button>
-        </form>
-      )}
-      {secret ? (
-        <div className="secret-panel stack" role="status">
-          <strong>Copy your new key</strong><p className="muted small">This is the only time the full key appears.</p>
-          <code>{secret}</code>
-          <div className="button-row"><CopyButton value={secret} label="Copy API key" /><button className="button button-small" type="button" onClick={() => setSecret("")}>Done</button></div>
-        </div>
-      ) : null}
+      {!project.archived ? <ProjectKeyForm projectId={project.id} onCreated={resource.refresh} /> : null}
       {message ? <Notice tone={message.error ? "negative" : "positive"}>{message.text}</Notice> : null}
       {resource.loading ? <Loading>Loading API keys</Loading> : resource.error ? <Notice tone="negative">{resource.error} <button className="text-link" onClick={resource.refresh} type="button">Retry</button></Notice> : null}
       {resource.data && !resource.data.keys.length ? <EmptyState title="No API keys yet">Create a project key to use SponsorKit.</EmptyState> : null}

@@ -163,7 +163,7 @@ test('isolates dashboard projects, activity, policies and keys across signed-in 
 
 test('public account projects cannot spend from the hosted payer before provisioning', async () => {
   const { chain } = chainBehavior();
-  chain.checkFunding.mockRejectedValueOnce(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Funding is unavailable.'));
+  chain.checkAllocation.mockRejectedValueOnce(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Funding is unavailable.'));
   const send = server(chain);
   const owner = await operator(send);
   assert.equal((await send('/projects', 'POST', { name: 'New project', liveSponsorship: true }, owner)).status, 400);
@@ -313,11 +313,15 @@ test('previews saved rules with the project SDK key and performs no on-chain wor
   assert.equal(chain.publish.mock.calls.length, 0);
 });
 
-test('queues publication once, supports cancellation, and publishes after hosted funding is ready', async () => {
+test('reconciles a queued policy independently of native sponsorship', async () => {
   const { chain } = chainBehavior();
-  const checkFunding = vi.fn<ChainAdapter['checkFunding']>(async () => ({ projectPaused: false }));
-  checkFunding.mockRejectedValue(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'The project is awaiting a confirmed quota.'));
-  const send = server({ ...chain, checkFunding });
+  const checkAllocation = vi.fn<ChainAdapter['checkAllocation']>(async () => ({ projectPaused: false }));
+  checkAllocation.mockRejectedValue(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'The project is awaiting a confirmed quota.'));
+  const send = server({ ...chain, enabled: false, checkAllocation });
+  assert.deepEqual(await send('/readiness').then((res) => res.json()), {
+    network: 'pharos-atlantic', chainId: 688689, live: false, policyPublication: true, operatorAvailable: true,
+    blockers: ['Atlantic sponsorship configuration is unavailable.'],
+  });
   const owner = await operator(send);
   const path = await createProject(send, owner, false);
   const publish = () => send(path + '/policies/1/publish', 'POST', undefined, owner);
@@ -337,19 +341,30 @@ test('queues publication once, supports cancellation, and publishes after hosted
   assert.equal((await cancelled.json()).project.pendingPolicyVersion, null);
   await queue();
   assert.equal(chain.publish.mock.calls.length, 0);
-  assert.equal(checkFunding.mock.calls.length, 3);
+  assert.equal(checkAllocation.mock.calls.length, 3);
 
-  checkFunding.mockRejectedValueOnce(new ServiceError(422, 'POOL_UNAVAILABLE', 'The sponsor vault requires funding.'));
-  await queue();
-  assert.equal(chain.publish.mock.calls.length, 0);
-
-  checkFunding.mockResolvedValue({ projectPaused: false });
+  checkAllocation.mockResolvedValue({ projectPaused: false });
   const cron = () => send('/publish-policies', 'GET', undefined, { authorization: 'Bearer ' + reconcileSecret });
   assert.equal((await cron()).status, 200);
   const ready = await send(path, 'GET', undefined, owner).then((response) => response.json());
   assert.equal(ready.project.activeVersion, 1);
   assert.equal(ready.project.pendingPolicyVersion, null);
   assert.equal(ready.project.liveSponsorship, true);
+  const { secret } = await send(path + '/keys', 'POST', { name: 'Publication regression' }, owner).then((res) => res.json());
+  const headers = { authorization: 'Bearer ' + secret };
+  const eligibility = await send(path + '/eligibility', 'POST', { transaction: seedTransaction }, headers);
+  assert.equal((await eligibility.json()).code, 'LIVE_UNAVAILABLE');
+  const denied = await send(path + '/requests', 'POST', { transaction: { ...seedTransaction, value: '1' } }, {
+    ...headers, 'idempotency-key': randomUUID(),
+  });
+  assert.equal(denied.status, 422);
+  const { error } = await denied.json();
+  assert.equal(error.code, 'NONZERO_VALUE');
+  const { request } = await send(path + '/requests/' + error.details.requestId, 'GET', undefined, headers).then((res) => res.json());
+  assert.equal(request.status, 'rejected');
+  assert.equal(request.hash, null);
+  assert.equal(request.feeWei, null);
+  assert.equal(chain.reserve.mock.calls.length, 0);
   const history = await send(path + '/policies', 'GET', undefined, owner).then((response) => response.json());
   assert.equal(history.policies[0].activationHash, operatorTx);
   assert.equal((await publish()).status, 200);
@@ -359,7 +374,7 @@ test('queues publication once, supports cancellation, and publishes after hosted
 
 test('keeps submitted publication evidence and rejects stale changes to the queue', async () => {
   const { chain } = chainBehavior();
-  chain.checkFunding.mockRejectedValue(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'The project is awaiting a confirmed quota.'));
+  chain.checkAllocation.mockRejectedValue(new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'The project is awaiting a confirmed quota.'));
   const send = server(chain);
   const owner = await operator(send);
   const path = await createProject(send, owner, false);
@@ -370,7 +385,7 @@ test('keeps submitted publication evidence and rejects stale changes to the queu
   assert.equal((await publish(1)).status, 409);
   assert.equal((await send(path + '/policies/1/publish', 'DELETE', undefined, owner)).status, 409);
 
-  chain.checkFunding.mockResolvedValue({ projectPaused: false });
+  chain.checkAllocation.mockResolvedValue({ projectPaused: false });
   chain.publish.mockImplementationOnce(async ({ onSubmitted }) => {
     await onSubmitted?.(operatorTx);
     throw new ServiceError(503, 'PUBLICATION_PENDING', 'Waiting for confirmation.');
@@ -406,7 +421,7 @@ test('managed publication submission requires both credentials and queues the ex
   const submitted = await send('/publish-policies', 'POST', request, { ...admin, ...key });
   assert.equal(submitted.status, 202);
   assert.equal((await submitted.json()).project.pendingPolicyVersion, 1);
-  assert.equal(chain.checkFunding.mock.calls.length, 0);
+  assert.equal(chain.checkAllocation.mock.calls.length, 0);
   assert.equal(chain.publish.mock.calls.length, 0);
 });
 
@@ -419,7 +434,8 @@ function chainBehavior(txHash = hash) {
   let observation: ChainObservation | null = null;
   const chain = {
     enabled: true,
-    checkFunding: vi.fn(async () => ({ projectPaused: false })),
+    policyPublication: true,
+    checkAllocation: vi.fn(async () => ({ projectPaused: false })),
     publish: vi.fn<ChainAdapter['publish']>(async () => ({ hash: operatorTx })),
     setPaused: vi.fn<ChainAdapter['setPaused']>(async () => ({ hash: operatorTx })),
     preflight: vi.fn(async () => ({ eligible: true, code: 'ELIGIBLE', message: 'Eligible.' })),

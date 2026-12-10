@@ -1,5 +1,6 @@
 import { parseAbiItem } from 'viem';
 import type { AbiFunction, Address } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
 import { z } from 'zod';
 
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((value) => value.toLowerCase() as Address);
@@ -59,7 +60,13 @@ export function parseProvisioning(descriptor: string) {
 }
 
 export function parsePrivateKey(value: string | undefined): `0x${string}` {
-  return key.parse(value) as `0x${string}`;
+  const parsed = key.parse(value) as `0x${string}`;
+  try {
+    privateKeyToAccount(parsed);
+  } catch {
+    throw new Error('A valid EVM private key is required.');
+  }
+  return parsed;
 }
 
 export function parseAddress(value: string | undefined): Address {

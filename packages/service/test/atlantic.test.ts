@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('viem', async (importOriginal) => ({
   ...await importOriginal<typeof import('viem')>(),
   createPublicClient: () => mocks,
-  createWalletClient: () => ({ writeContract: mocks.writeContract }),
+  createWalletClient: ({ account }: { account: { address: Hex } }) => ({ account, writeContract: mocks.writeContract }),
 }));
 
 const sponsor = '0x0000000000000000000000000000000000000010';
@@ -73,6 +73,8 @@ beforeEach(() => {
   mocks.waitForTransactionReceipt.mockResolvedValue({ status: 'success', transactionHash: txHash });
   mocks.readContract.mockImplementation(async ({ functionName }) => {
     switch (functionName) {
+      case 'owner': return privateKeyToAccount(operatorKey).address;
+      case 'supportsInterface': return true;
       case 'fixtureActive': return active;
       case 'fixtureVault': return pool;
       case 'preview': return [decision, 200_000_000_000_000n];
@@ -98,13 +100,36 @@ beforeEach(() => {
 });
 
 describe('Atlantic service adapter', () => {
-  it('checks the vault and project allocation at the same confirmed block', async () => {
-    const chain = atlanticFromEnvironment(config);
-    await expect(chain.checkFunding(project.projectId)).resolves.toEqual({ projectPaused: false });
+  it.each(['0', 'f'])('disables publication safely when the operator scalar is filled with %s', (digit) => {
+    const chain = atlanticFromEnvironment({
+      ...config, SPONSOROS_PROVISIONING: undefined, SPONSOROS_OPERATOR_PRIVATE_KEY: '0x' + digit.repeat(64),
+    });
+    expect(chain).toMatchObject({ enabled: false, policyPublication: false });
+    expect(chain.blockers).toEqual([expect.stringContaining('operator signer'), expect.stringContaining('configuration')]);
+  });
+
+  it('checks the owner, interface and project allocation without native provisioning', async () => {
+    const chain = atlanticFromEnvironment({ ...config, SPONSOROS_PROVISIONING: undefined, SPONSOROS_ISSUER_PRIVATE_KEY: undefined });
+    expect(chain).toMatchObject({ enabled: false, policyPublication: true });
+    await expect(chain.checkAllocation(project.projectId)).resolves.toEqual({ projectPaused: false });
     expect(mocks.readContract.mock.calls.map(([input]) => [input.functionName, input.blockNumber]))
-      .toEqual([['fixtureVault', 98n], ['quota', 98n]]);
+      .toEqual([['owner', 98n], ['supportsInterface', 98n], ['quota', 98n]]);
     liveQuota = { ...quota, projectLifetimeLimit: 0n };
-    await expect(chain.checkFunding(project.projectId)).rejects.toMatchObject({ code: 'PROJECT_FUNDING_REQUIRED' });
+    await expect(chain.checkAllocation(project.projectId)).rejects.toMatchObject({ code: 'PROJECT_FUNDING_REQUIRED' });
+    mocks.readContract.mockResolvedValueOnce(zeroAddress);
+    await expect(chain.checkAllocation(project.projectId)).rejects.toMatchObject({ code: 'SPONSOR_OPERATOR_MISMATCH' });
+    expect(mocks.writeContract).not.toHaveBeenCalled();
+  });
+
+  it('publishes and reads on-chain policy quota while keeping native operations unavailable', async () => {
+    const chain = atlanticFromEnvironment({ ...config, SPONSOROS_PROVISIONING: undefined });
+    await expect(chain.publish(project)).resolves.toEqual({ hash: txHash });
+    await expect(chain.quotas(project)).resolves.toMatchObject({ source: 'onchain' });
+    await expect(chain.preflight({ ...project, transaction: tx })).resolves.toMatchObject({ code: 'LIVE_UNAVAILABLE' });
+    await expect(chain.reserve({ ...project, transaction: tx, requestId: 'disabled' })).rejects.toMatchObject({ code: 'LIVE_UNAVAILABLE' });
+    await expect(chain.broadcast({ raw: '0x53', hash: txHash })).rejects.toMatchObject({ code: 'LIVE_UNAVAILABLE' });
+    expect(mocks.writeContract).toHaveBeenCalledTimes(1);
+    expect(mocks.sendRawTransaction).not.toHaveBeenCalled();
   });
 
   it('quotes, commits one on-chain reservation, and reconstructs the saved native envelope on retry', async () => {
@@ -189,15 +214,20 @@ describe('Atlantic service adapter', () => {
     await chain.publish(project);
     const args = mocks.writeContract.mock.lastCall![0].args;
     published = 1n;
-    mocks.getLogs.mockResolvedValue([{ transactionHash: txHash }]);
+    mocks.getBlockNumber.mockResolvedValue(1250n);
+    mocks.getLogs.mockImplementation(async ({ fromBlock, toBlock }) => {
+      if (toBlock - fromBlock >= 100n) throw new Error('Atlantic limits the number of blocks per log request');
+      return fromBlock <= 1129n && toBlock >= 1129n ? [{ transactionHash: txHash }] : [];
+    });
     mocks.getTransaction.mockResolvedValue({ to: sponsor, input: encodeFunctionData({ abi: guardAbi, functionName: 'publishPolicy', args }) });
     await expect(chain.publish(project)).resolves.toEqual({ hash: txHash });
+    expect(mocks.getLogs.mock.calls.map(([range]) => [range.fromBlock, range.toBlock])).toEqual([[1151n, 1250n], [1051n, 1150n]]);
     expect(mocks.writeContract).toHaveBeenCalledTimes(1);
     mocks.getTransaction.mockResolvedValue({ to: sponsor, input: '0x' });
     await expect(chain.publish(project)).rejects.toMatchObject({ code: 'PUBLICATION_MISMATCH' });
   });
 
   it('fails closed on a malformed provisioning descriptor', () => {
-    expect(atlanticFromEnvironment({ ...config, SPONSOROS_PROVISIONING: '{}' }).enabled).toBe(false);
+    expect(atlanticFromEnvironment({ ...config, SPONSOROS_PROVISIONING: '{}' })).toMatchObject({ enabled: false, policyPublication: true });
   });
 });

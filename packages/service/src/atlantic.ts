@@ -16,9 +16,9 @@ export const atlanticChainId = 688689;
 const nextUtcDay = (timestamp: bigint) => ((timestamp / 86_400n) + 1n) * 86_400n;
 const policyPublished = parseAbiItem('event PolicyPublished(bytes32 indexed projectId,uint64 indexed version,bool enabled)');
 
-type Keys = { issuer: Hex; operator: Hex };
+type Keys = { issuer?: Hex; operator: Hex };
 type Options = {
-  url: string; sponsor: Address; keys: Keys; provisioning: ReturnType<typeof parseProvisioning>;
+  url: string; sponsor: Address; keys: Keys; provisioning?: ReturnType<typeof parseProvisioning>;
 };
 
 export function atlanticClients(url: string) {
@@ -86,11 +86,10 @@ export function quotaView(next: ProjectPolicy, state: OnchainQuota): QuotaSnapsh
   };
 }
 
-export function createAtlanticAdapter(options: Options): ChainAdapter {
-  const { sponsor, provisioning } = options;
+export function createAtlanticAdapter(options: Options, blockers: string[] = []): ChainAdapter {
+  const { sponsor } = options;
   const { publicClient: client, wallet } = atlanticClients(options.url);
   const operator = wallet(options.keys.operator);
-  const issuer = wallet(options.keys.issuer);
   let writes: Promise<unknown> = Promise.resolve();
 
   async function assertAtlantic() {
@@ -102,6 +101,54 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
   const callGuard = (functionName: string, args: readonly unknown[], blockNumber?: bigint) => client.readContract({
     address: sponsor, abi: guardAbi, functionName, args, blockNumber,
   });
+
+  const publication: Pick<ChainAdapter, 'policyPublication' | 'checkAllocation' | 'publish' | 'setPaused' | 'quotas'> = {
+    policyPublication: true,
+    async checkAllocation(projectId) {
+      await assertAtlantic();
+      const head = await client.getBlockNumber({ cacheTime: 0 });
+      const snapshotBlock = max(head - 2n, 0n);
+      const [owner, supported, quota] = await Promise.all([
+        callGuard('owner', [], snapshotBlock),
+        callGuard('supportsInterface', ['0x1e0cf379'], snapshotBlock),
+        callGuard('quota', [projectKey(projectId), zeroAddress], snapshotBlock) as Promise<OnchainQuota>,
+      ]);
+      if (String(owner).toLowerCase() !== operator.account.address.toLowerCase()) {
+        throw new ServiceError(503, 'SPONSOR_OPERATOR_MISMATCH', 'The configured signer does not own the Atlantic sponsor.');
+      }
+      if (supported !== true) throw new ServiceError(503, 'SPONSOR_INTERFACE_MISMATCH', 'The Atlantic sponsor does not support the expected payer interface.');
+      if (quota.projectLifetimeLimit === 0n) {
+        throw new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Policy activation needs a confirmed QuotaGuard allocation for this project.');
+      }
+      return { projectPaused: quota.projectPaused };
+    },
+    publish(next) {
+      return schedule(async () => {
+        await assertAtlantic();
+        const policy = next.policy;
+        const key = projectKey(next.projectId);
+        const version = BigInt(next.version);
+        const args = [key, {
+          version, enabled: policy.enabled, allowAnyWallet: policy.allowAnyWallet,
+          walletDaily: BigInt(policy.walletDailyLimit), walletWeekly: BigInt(policy.walletWeeklyLimit),
+          projectDaily: BigInt(policy.projectDailyLimit), projectWeekly: BigInt(policy.projectWeeklyLimit),
+          dailyBudgetWei: BigInt(policy.dailyBudgetWei), weeklyBudgetWei: BigInt(policy.weeklyBudgetWei),
+          maxGas: BigInt(policy.maxGas), maxFeePerGasWei: BigInt(policy.maxFeePerGasWei),
+        }, policy.wallets, policy.calls];
+        return publishPolicy(key, version, args, next);
+      });
+    },
+    setPaused: ({ projectId, paused, confirmationTimeoutMs }) => schedule(() => write(operator, 'setProjectPaused', [projectKey(projectId), paused], confirmationTimeoutMs)),
+    async quotas(input) {
+      await assertAtlantic();
+      const snapshot = await callGuard('quota', [projectKey(input.projectId), input.wallet ?? zeroAddress]) as OnchainQuota;
+      return quotaView(input, snapshot);
+    },
+  };
+
+  if (!options.provisioning || !options.keys.issuer) return { ...offline(blockers), ...publication };
+  const { provisioning } = options;
+  const issuer = wallet(options.keys.issuer);
 
   async function vault(payer: Address, blockNumber?: bigint) {
     const { lockedField, maxFeeField, pendingWithdrawalField, minimumLockedBalance, ...binding } = provisioning.vault;
@@ -181,7 +228,7 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
     return next;
   }
 
-  async function write(signer: typeof issuer, name: string, args: readonly unknown[], timeout = 45_000) {
+  async function write(signer: typeof operator, name: string, args: readonly unknown[], timeout = 45_000) {
     await assertAtlantic();
     const hash = await signer.writeContract({ address: sponsor, abi: guardAbi, functionName: name, args });
     const receipt = await client.waitForTransactionReceipt({ hash, confirmations: 3, timeout });
@@ -191,14 +238,18 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
 
   async function recoverPublication(key: Hex, version: bigint) {
     const head = await client.getBlockNumber({ cacheTime: 0 });
-    const [event] = await client.getLogs({
-      address: sponsor, event: policyPublished, args: { projectId: key, version },
-      fromBlock: max(head - 2_000n, 0n), toBlock: head, strict: true,
-    });
-    if (!event?.transactionHash) {
-      throw new ServiceError(503, 'PUBLICATION_EVIDENCE_UNAVAILABLE', 'The version exists on-chain. Recover its publication evidence or activate a new version.');
+    const earliest = max(head - 2_000n, 0n);
+    let toBlock = head;
+    while (toBlock >= earliest) {
+      // Atlantic's public gateway accepts at most 100 blocks per log query.
+      const fromBlock = max(toBlock - 99n, earliest);
+      const [event] = await client.getLogs({
+        address: sponsor, event: policyPublished, args: { projectId: key, version }, fromBlock, toBlock, strict: true,
+      });
+      if (event?.transactionHash) return event.transactionHash;
+      toBlock = fromBlock - 1n;
     }
-    return event.transactionHash;
+    throw new ServiceError(503, 'PUBLICATION_EVIDENCE_UNAVAILABLE', 'The version exists on-chain. Recover its publication evidence or activate a new version.');
   }
 
   async function confirmPublication(submittedHash: Hex, args: readonly unknown[]) {
@@ -265,41 +316,7 @@ export function createAtlanticAdapter(options: Options): ChainAdapter {
 
   return {
     enabled: true,
-    async checkFunding(projectId) {
-      await assertAtlantic();
-      const head = await client.getBlockNumber({ cacheTime: 0 });
-      const snapshotBlock = max(head - 2n, 0n);
-      const [pool, quota] = await Promise.all([
-        vault(sponsor, snapshotBlock), callGuard('quota', [projectKey(projectId), zeroAddress], snapshotBlock) as Promise<OnchainQuota>,
-      ]);
-      requireFundedPool(pool);
-      if (quota.projectLifetimeLimit === 0n) {
-        throw new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Hosted sponsorship needs a confirmed quota for this project.');
-      }
-      return { projectPaused: quota.projectPaused };
-    },
-    async publish(next) {
-      return schedule(async () => {
-        await assertAtlantic();
-        const policy = next.policy;
-        const key = projectKey(next.projectId);
-        const version = BigInt(next.version);
-        const args = [key, {
-          version, enabled: policy.enabled, allowAnyWallet: policy.allowAnyWallet,
-          walletDaily: BigInt(policy.walletDailyLimit), walletWeekly: BigInt(policy.walletWeeklyLimit),
-          projectDaily: BigInt(policy.projectDailyLimit), projectWeekly: BigInt(policy.projectWeeklyLimit),
-          dailyBudgetWei: BigInt(policy.dailyBudgetWei), weeklyBudgetWei: BigInt(policy.weeklyBudgetWei),
-          maxGas: BigInt(policy.maxGas), maxFeePerGasWei: BigInt(policy.maxFeePerGasWei),
-        }, policy.wallets, policy.calls];
-        return publishPolicy(key, version, args, next);
-      });
-    },
-    setPaused: ({ projectId, paused, confirmationTimeoutMs }) => schedule(() => write(operator, 'setProjectPaused', [projectKey(projectId), paused], confirmationTimeoutMs)),
-    async quotas(input) {
-      await assertAtlantic();
-      const snapshot = await callGuard('quota', [projectKey(input.projectId), input.wallet ?? zeroAddress]) as OnchainQuota;
-      return quotaView(input, snapshot);
-    },
+    ...publication,
     async preflight(input): Promise<PreflightResult> {
       try {
         return await preview(await quote(input));
@@ -375,7 +392,7 @@ function offline(blockers: string[]): ChainAdapter {
     throw new ServiceError(503, 'LIVE_UNAVAILABLE', 'Atlantic sponsorship provisioning is incomplete.');
   };
   return {
-    enabled: false, blockers, checkFunding: unavailable, publish: unavailable, setPaused: unavailable, reserve: unavailable,
+    enabled: false, policyPublication: false, blockers, checkAllocation: unavailable, publish: unavailable, setPaused: unavailable, reserve: unavailable,
     broadcast: unavailable, assemble: assembleNative,
     preflight: async () => ({ eligible: false, code: 'LIVE_UNAVAILABLE', message: 'Atlantic sponsorship provisioning is incomplete.' }),
     quotas: async ({ policy }) => ({ source: 'unavailable', paused: false, limits: policyLimits(policy), message: blockers.join(' ') }),
@@ -384,25 +401,36 @@ function offline(blockers: string[]): ChainAdapter {
 }
 
 export function atlanticFromEnvironment(env: NodeJS.ProcessEnv = process.env): ChainAdapter {
-  const configuration = [
+  const publication = [
     ['ATLANTIC_RPC_URL', 'Configure an Atlantic HTTPS RPC.'],
-    ['SPONSOROS_PROVISIONING', 'Provide the organizer-verified activation, registry and settlement configuration.'],
-    ['SPONSOROS_SPONSOR_ADDRESS', 'Deploy and fund the QuotaGuard sponsor.'],
-    ['SPONSOROS_ISSUER_PRIVATE_KEY', 'Configure a server-side reservation issuer.'],
+    ['SPONSOROS_SPONSOR_ADDRESS', 'Deploy and configure the QuotaGuard contract.'],
     ['SPONSOROS_OPERATOR_PRIVATE_KEY', 'Configure a server-side chain operator.'],
   ] as const;
-  const missing = configuration.filter(([name]) => !env[name]).map(([, description]) => description);
-  if (missing.length) return offline(missing);
+  const native = [
+    ['SPONSOROS_PROVISIONING', 'Provide the organizer-verified activation, registry and settlement configuration.'],
+    ['SPONSOROS_ISSUER_PRIVATE_KEY', 'Configure a server-side reservation issuer.'],
+  ] as const;
+  const missingPublication = publication.filter(([name]) => !env[name]).map(([, description]) => description);
+  const missingNative = native.filter(([name]) => !env[name]).map(([, description]) => description);
+  if (missingPublication.length) return offline([...missingPublication, ...missingNative]);
+  let options: Options;
   try {
-    return createAtlanticAdapter({
+    options = {
       url: parseAtlanticRpc(env.ATLANTIC_RPC_URL),
       sponsor: parseAddress(env.SPONSOROS_SPONSOR_ADDRESS),
+      keys: { operator: parsePrivateKey(env.SPONSOROS_OPERATOR_PRIVATE_KEY) },
+    };
+  } catch {
+    return offline(['Check the Atlantic RPC, QuotaGuard address and operator signer.', ...missingNative]);
+  }
+  if (missingNative.length) return createAtlanticAdapter(options, missingNative);
+  try {
+    return createAtlanticAdapter({
+      ...options,
       provisioning: parseProvisioning(env.SPONSOROS_PROVISIONING!),
-      keys: {
-        issuer: parsePrivateKey(env.SPONSOROS_ISSUER_PRIVATE_KEY), operator: parsePrivateKey(env.SPONSOROS_OPERATOR_PRIVATE_KEY),
-      },
+      keys: { ...options.keys, issuer: parsePrivateKey(env.SPONSOROS_ISSUER_PRIVATE_KEY) },
     });
   } catch {
-    return offline(['Check the Atlantic RPC, provisioning descriptor, contract address and server signer settings.']);
+    return createAtlanticAdapter(options, ['Check the native sponsorship descriptor and issuer signer.']);
   }
 }

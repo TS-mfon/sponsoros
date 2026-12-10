@@ -46,15 +46,20 @@ Set `SPONSOROS_BASE_URL` to the HTTPS production origin, or pass `--url`. Create
 
 The JSON file contains `sender`, `to`, `data`, and optional `value`, `gasLimit`, `maxFeePerGas` and `maxPriorityFeePerGas`. Use complete addresses, hex calldata with the function selector, and unsigned decimal strings for quantities. For `sponsor send`, set `ATLANTIC_SENDER_PRIVATE_KEY` in the environment. The derived address must match `sender` when supplied. Set `SPONSOROS_SPONSOR_ADDRESS` to pin the expected payer. Retain the idempotency key across retries.
 
+On an error, the CLI writes JSON to stderr. When `error.details.requestId` is present, pass it to `sponsor status --request <id>` to retrieve the request. For an interrupted preparation, retry with `error.details.idempotencyKey` when present and keep the same transaction input. `sponsor status`, `sponsor wait`, and `watch` exit with `0` when they retrieve a record. Read the returned `status` to distinguish `confirmed`, `reverted`, `rejected`, and `failed` outcomes.
+
 ## Verify a deployment
 
 ```sh
 sponsoros readiness --url https://sponsoros.example.com
 sponsoros verify --url https://sponsoros.example.com
+sponsoros verify --url https://sponsoros.example.com --project <test-project-id>
 sponsoros verify --url https://sponsoros.example.com --live --project <test-project-id> --transaction live-call.json
 ```
 
 `verify` uses your account to create a disposable project, validate and store a policy, exercise project and key isolation, inspect quota and activity, revoke its temporary project key, and archive its project. You can pass `--policy` to validate your own policy in the disposable project.
+
+Pass `--project` to also check an existing project's published Atlantic policy and current on-chain quota. These checks work when policy publication is available and native execution is pending. This mode leaves the selected project's policy, keys, and quota intact.
 
 For actual sponsored execution, select a project you own with Atlantic sponsorship enabled and a published policy. Supply its ID explicitly along with an activated signing wallet, an authorized call, and `SPONSOROS_SPONSOR_ADDRESS`. The live check submits the call with a temporary key and revokes the key afterwards. The result includes the live project ID and the confirmed hash when available.
 

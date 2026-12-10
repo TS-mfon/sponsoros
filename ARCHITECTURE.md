@@ -31,14 +31,16 @@ The frontend and API run on Vercel with Node.js 26. MongoDB Atlas stores workspa
 
 ## Project and policy lifecycle
 
-1. Signup creates an account. The browser receives an HttpOnly session cookie with the account's identity. Project queries are scoped to its owner. Signup passwords, session secrets and project API keys use separate verification paths.
-2. SponsorHub issues a project-scoped key. The plaintext key is returned once and MongoDB stores its digest. The owner can revoke it. Mutating routes authenticated through the browser cookie enforce the same origin.
+1. Signup creates an account. The browser receives an HttpOnly session cookie with the account's identity. Project queries are scoped to its owner. The workspace overview links the owner's next action to the selected project's saved state.
+2. SponsorHub and the SDK quickstart issue project-scoped keys through the same owner API. The plaintext key is returned once and MongoDB stores its digest. The owner can revoke it. Mutating routes authenticated through the browser cookie enforce the same origin.
 3. SponsorFlow validates the wallet allowlist, target and selector rules, count and spend limits and fee caps. Saving persists an immutable version while leaving the project usable for rule previews.
-4. Publication stores the selected version and checks the managed sponsor and project allocation. If funding or chain configuration is pending, the project retains the queued version. Once a write is submitted, its hash is persisted so later attempts can check confirmation.
+4. **Save and activate** saves a version and requests direct publication through the managed sponsor. Without an allocation it remains a draft. Once a write is submitted, its hash is persisted so later attempts can check confirmation. Existing queued requests can be checked and canceled before submission.
 5. The service checks confirmation and the exact policy transaction before updating the active pointer. Pending publication and active policy can coexist. Draft previews use the selected saved version. Live sponsorship uses the active published version.
 6. A pause blocks new reservations and final payer authorization for a live project. Archiving retains history and pauses sponsorship. Restoring a project leaves it paused until the owner resumes it.
 
 MongoDB indexes projects and policies, scoped API keys, request idempotency and pending records. Database leases coordinate per-project and per-request updates and the shared chain signers across Vercel invocations. Scheduled jobs and owner retries can resume publication from stored state. [Projects](packages/service/src/projects.ts) · [Project routing](packages/service/src/service.ts) · [Database indexes and leases](packages/service/src/database.ts)
+
+SponsorKit uses one server client scoped to the same project ID and key. Its project, policy, sponsorship, request and quota methods reuse the existing authorization, transport and native signing path. The initial project read needs only the project key. A saved policy preview also needs a public wallet address. Native submission uses an explicit sender signer and a separate confirmation read. [SDK integration](SDK_DOCUMENTATION.md) · [Public SDK prior art](docs/PRIVY_RESEARCH.md)
 
 ## Native request path
 

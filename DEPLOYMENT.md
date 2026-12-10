@@ -31,13 +31,11 @@ forge build --root contracts
 npm run deploy:atlantic
 ```
 
-4. Fund the deployed payer through the organizer-verified Registry procedure. Configure its address and the reference app address. Use QuotaGuard's `setProjectLifetimeLimit` to confirm a positive limit for the approved project. This delegates policy and pause writes paid by the managed operator signer, so allocate it only to a trusted account. When the project queues publication, SponsorOS reads and records this grant after verifying the vault and project allocation. Users manage their policies through the workspace. Use a verified explicit gas cap for the A/B/C script.
+4. Use QuotaGuard's `setProjectLifetimeLimit` to confirm a positive allocation for the approved project. The allocation authorizes policy and pause writes paid by the managed operator signer. SponsorOS verifies the contract owner, payer interface and allocation before publishing a saved version. [Allocation evidence](evidence/atlantic-project-allocation.json)
 
-```sh
-npm run verify:atlantic
-```
+5. Use **Save and activate** or **Activate saved version** in SponsorFlow. Check the transaction hash or use **Check publication** if the version is awaiting confirmation. [Policy publication receipt](evidence/atlantic-policy-v3.json)
 
-5. Use **Save and activate** or **Activate saved version** in SponsorFlow. The deployment checks the vault and the project's confirmed allocation before signing. Use **Check publication** to check an already submitted transaction. After the version is active, use SponsorSim to check the target, calldata and sender. Run `sponsoros verify --live --project <id> --transaction live-call.json` with your owned accounts, then check the receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)
+6. For native execution, fund the payer through the verified Registry procedure and configure the sender activation and settlement bindings. Use SponsorSim to check the target, calldata and sender. Run `npm run verify:atlantic` or `sponsoros verify --live --project <id> --transaction live-call.json` with your owned roles and a verified gas cap. Check the receipt and settled spend in SponsorWatch. [CLI instructions](packages/cli/README.md)
 
 Hosted operators can queue a specific version on behalf of a project at `POST /api/v1/publish-policies`. Use the project's delegated bearer key, `CRON_SECRET` in the `X-SponsorOS-Operations-Key` header and a JSON body with the exact `projectId` and `version`. The route records the request for the project and the action appears in its audit history. Keep both credentials in your secret manager.
 

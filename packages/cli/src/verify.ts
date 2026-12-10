@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { CliApi, accountCredentials, projectPath, record, text } from './api.js';
 import { sponsorKit } from './sdk.js';
-import { type Check, liveOperations, verifyLive } from './verify-live.js';
+import { type Check, liveOperations, verifyLive, verifyPublication } from './verify-live.js';
 
 interface VerificationOptions {
   live?: boolean;
@@ -72,12 +72,16 @@ export async function verify(api: CliApi, options: VerificationOptions) {
     assert.equal(record(await api.request('/health')).status, 'ok');
   });
   let liveReady = false;
+  let publicationReady = false;
   let readinessBlockers = '';
   await run('Hosted Atlantic readiness', async () => {
     const readiness = record(await api.request('/readiness'));
     assert.equal(readiness.chainId, 688689);
     assert.equal(typeof readiness.live, 'boolean');
+    const publication = readiness.policyPublication ?? readiness.live;
+    assert.equal(typeof publication, 'boolean');
     liveReady = readiness.live === true;
+    publicationReady = publication === true;
     readinessBlockers = Array.isArray(readiness.blockers)
       ? readiness.blockers.filter((value): value is string => typeof value === 'string').join(' ')
       : '';
@@ -89,7 +93,7 @@ export async function verify(api: CliApi, options: VerificationOptions) {
   let keyId: string | undefined;
   let version: string | undefined;
   let nativeHash: string | null | undefined;
-  const liveProjectId = options.live ? options.liveProjectId : undefined;
+  const liveProjectId = options.liveProjectId;
   let accountId: string | undefined;
   const verificationId = randomUUID();
   const signIn = await run('SponsorHub account sign in', async () => {
@@ -213,11 +217,14 @@ export async function verify(api: CliApi, options: VerificationOptions) {
         );
       });
     }
+    const published = publicationReady && liveProjectId ? await verifyPublication(api, liveProjectId, run) : false;
     if (!liveReady) {
       blockLive(readinessBlockers || 'Atlantic is unavailable on the target.');
     } else if (!options.live || !liveProjectId || !options.transaction || !options.env.ATLANTIC_SENDER_PRIVATE_KEY ||
         !options.env.SPONSOROS_SPONSOR_ADDRESS) {
       blockLive('Provide --live, --project with a provisioned test project, --transaction, an activated wallet and SPONSOROS_SPONSOR_ADDRESS.');
+    } else if (!published) {
+      blockLive('Verify the selected project’s published policy and on-chain quota before submitting.');
     } else {
       nativeHash = await verifyLive(api, {
         projectId: liveProjectId, transaction: options.transaction, env: options.env, fetcher: options.fetcher,

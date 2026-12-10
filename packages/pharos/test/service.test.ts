@@ -8,7 +8,7 @@ import { createService } from "../../service/src/service.js";
 import { startTestDatabase } from "../../service/test/test-database.js";
 import { SponsorOS, createLocalSigner } from "../src/index.js";
 
-it("uses the Mongo-backed project API and reserves only once for concurrent calls with the same key", async () => {
+it("uses the project resources and reserves only once for concurrent calls with the same key", async () => {
   const payer = "0x0000000000000000000000000000000000000200";
   const hash = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
   const policyHash = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -26,7 +26,8 @@ it("uses the Mongo-backed project API and reserves only once for concurrent call
   const assemble = vi.fn<ChainAdapter["assemble"]>(async () => ({ hash, raw: "0x5300" }));
   const chain = {
     enabled: true,
-    checkFunding: async () => ({ projectPaused: false }),
+    policyPublication: true,
+    checkAllocation: async () => ({ projectPaused: false }),
     publish: async () => ({ hash: policyHash }),
     setPaused: async () => ({ hash: policyHash }),
     preflight: async () => ({ eligible: true, code: "ELIGIBLE", message: "Eligible." }),
@@ -62,36 +63,39 @@ it("uses the Mongo-backed project API and reserves only once for concurrent call
     const { secret: apiKey } = await key.json();
     const fetcher: typeof fetch = async (input, init) => service(new Request(input, init));
     const client = new SponsorOS({ baseUrl: origin, projectId, apiKey, network: "pharos-atlantic", sponsorAddress: payer, fetch: fetcher });
+    const preflight = { sender: account.address, transaction };
 
-    await expect(client.getReadiness()).resolves.toMatchObject({ network: "pharos-atlantic", chainId: 688689, live: true });
-    await expect(client.getProject()).resolves.toMatchObject({ id: projectId, liveSponsorship: false, activeVersion: null });
-    await expect(client.listPolicies()).resolves.toMatchObject([{ version: 1, activationHash: null }]);
-    await expect(client.previewPolicy(1, { account, transaction })).resolves.toMatchObject({
+    await expect(client.getReadiness()).resolves.toMatchObject({
+      network: "pharos-atlantic", chainId: 688689, live: true, policyPublication: true,
+    });
+    await expect(client.project.get()).resolves.toMatchObject({ id: projectId, liveSponsorship: false, activeVersion: null });
+    await expect(client.policies.list()).resolves.toMatchObject([{ version: 1, activationHash: null }]);
+    await expect(client.policies.preview(1, preflight)).resolves.toMatchObject({
       mode: "draft", version: 1, eligibility: { eligible: true, code: "ELIGIBLE" },
     });
-    await expect(client.checkEligibility({ account, transaction })).resolves.toMatchObject({ eligible: false, code: "NO_ACTIVE_POLICY" });
+    await expect(client.sponsorship.check(preflight)).resolves.toMatchObject({ eligible: false, code: "NO_ACTIVE_POLICY" });
     expect(reserve).not.toHaveBeenCalled();
 
     await database.db.collection("projects").updateOne({ id: projectId }, { $set: { live_sponsorship: true } });
     expect((await post(projectPath + "/policies/1/activate", undefined, session)).status).toBe(200);
     await expect(client.listPolicies()).resolves.toMatchObject([{ version: 1, activationHash: policyHash }]);
-    await expect(client.getQuota(account.address)).resolves.toMatchObject({ source: "onchain", paused: false });
-    await expect(client.checkEligibility({ account, transaction })).resolves.toMatchObject({ eligible: true, code: "ELIGIBLE" });
+    await expect(client.quotas.get(account.address)).resolves.toMatchObject({ source: "onchain", paused: false });
+    await expect(client.sponsorship.check(preflight)).resolves.toMatchObject({ eligible: true, code: "ELIGIBLE" });
 
     const input = { account, transaction, idempotencyKey: randomUUID() };
-    const [first, second] = await Promise.all([client.sponsor(input), client.sponsor(input)]);
+    const [first, second] = await Promise.all([client.sponsorship.send(input), client.sponsor(input)]);
     expect(first.id).toBe(second.id);
     expect(reserve).toHaveBeenCalledTimes(1);
     expect(assemble).toHaveBeenCalledTimes(1);
     await expect(client.sponsor({ ...input, transaction: { ...transaction, data: "0x11111111" } }))
       .rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT", status: 409 });
     expect(reserve).toHaveBeenCalledTimes(1);
-    const confirmed = await client.waitForConfirmation(first.id, { timeoutMs: 2_000, intervalMs: 25 });
+    const confirmed = await client.requests.wait(first.id, { timeoutMs: 2_000, intervalMs: 25 });
     expect(confirmed).toMatchObject({
       id: first.id, status: "confirmed", hash, explorerUrl: "https://atlantic.pharosscan.xyz/tx/" + hash,
       feePayer: payer, feeWei: "42", settlement: { chargedWei: "42" },
     });
-    await expect(client.getTransaction(first.id)).resolves.toEqual(confirmed);
+    await expect(client.requests.get(first.id)).resolves.toEqual(confirmed);
     expect(await database.db.collection("sponsorship_requests").countDocuments({ project_id: projectId })).toBe(1);
   } finally {
     await database.stop();

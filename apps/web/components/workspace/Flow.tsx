@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleCheck, Clock3, FileJson, FlaskConical, Plus, Rocket, SlidersHorizontal, X } from "lucide-react";
+import { ChevronDown, CircleCheck, Clock3, FileJson, FlaskConical, Plus, Rocket, SlidersHorizontal, X } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Badge, EmptyState, Loading, Notice, PageHeader, TxLink, type Tone } from "@/components/ui";
@@ -68,6 +68,7 @@ function PolicyEditor({ startPolicy, project, operation, canActivate, feedback, 
   const [wallets, setWallets] = useState(startPolicy.wallets.join("\n"));
   const [json, setJson] = useState("");
   const [mode, setMode] = useState<"visual" | "json">("visual");
+  const [advanced, setAdvanced] = useState(false);
   const [error, setError] = useState("");
   const cleanWallets = wallets.split(/[\s,]+/).filter(Boolean);
 
@@ -128,8 +129,20 @@ function PolicyEditor({ startPolicy, project, operation, canActivate, feedback, 
     }
   }
 
+  function showInvalidField(event: FormEvent<HTMLFormElement>) {
+    const field = event.currentTarget.querySelector<HTMLInputElement | HTMLTextAreaElement>("input:invalid, textarea:invalid");
+    if (!field || field !== event.target) return;
+    const label = field.labels?.item(0)?.querySelector("span")?.textContent;
+    onEdit();
+    setError(label ? label + ". " + field.validationMessage : field.validationMessage);
+  }
+
+  function requestLimit([key, label]: (typeof counts)[number]) {
+    return <label className="field" key={key}><span>{label}</span><input type="number" min={1} max={1_000_000_000} step={1} value={policy[key] || ""} onChange={(event) => field(key, event.target.valueAsNumber || 0)} required /></label>;
+  }
+
   return (
-    <form className="panel stack form-panel" onSubmit={save}>
+    <form className="panel stack form-panel" onSubmit={save} onInvalid={showInvalidField}>
       <div className="section-heading">
         <div><h2>Policy builder</h2><p className="muted">Validate your rules, save a draft, or send a saved version to Atlantic for activation.</p></div>
         <div className="segmented" aria-label="Policy editor mode">
@@ -163,14 +176,25 @@ function PolicyEditor({ startPolicy, project, operation, canActivate, feedback, 
             <button className="button button-small" type="button" onClick={() => field("calls", [...policy.calls, { target: "", selector: "" }])} disabled={policy.calls.length >= 100}><Plus size={15} aria-hidden="true" /> Add call</button>
           </fieldset>
           <fieldset className="form-group">
-            <legend>Request limits and fee ceilings</legend>
+            <legend>Quotas</legend>
+            <p className="muted small">Daily quotas reset at 00:00 UTC.</p>
             <div className="field-grid">
-              {counts.map(([key, label]) => (
-                <label className="field" key={key}><span>{label}</span><input type="number" min={1} max={1_000_000_000} step={1} value={policy[key] || ""} onChange={(event) => field(key, event.target.valueAsNumber || 0)} required /></label>
-              ))}
-              {amounts.map(([key, label]) => (
-                <label className="field" key={key}><span>{label}</span><input className="mono" inputMode="numeric" pattern="[0-9]+" maxLength={78} value={policy[key]} onChange={(event) => field(key, event.target.value)} required />{(key === "dailyBudgetWei" || key === "weeklyBudgetWei") && <small className="field-hint">{phrs(policy[key])}</small>}</label>
-              ))}
+              {counts.filter(([key]) => key.endsWith("DailyLimit")).map(requestLimit)}
+            </div>
+            <div className="button-row">
+              <button type="button" className="button button-small policy-advanced-toggle" aria-expanded={advanced} aria-controls="policy-advanced-limits" onClick={() => setAdvanced((open) => !open)}>
+                Advanced limits <ChevronDown size={15} aria-hidden="true" />
+              </button>
+            </div>
+            <div id="policy-advanced-limits" hidden={!advanced}>
+              {advanced ? (
+                <div className="field-grid">
+                  {counts.filter(([key]) => key.endsWith("WeeklyLimit")).map(requestLimit)}
+                  {amounts.map(([key, label]) => (
+                    <label className="field" key={key}><span>{label}</span><input className="mono" inputMode="numeric" pattern="[0-9]+" maxLength={78} value={policy[key]} onChange={(event) => field(key, event.target.value)} required />{(key === "dailyBudgetWei" || key === "weeklyBudgetWei") && <small className="field-hint">{phrs(policy[key])}</small>}</label>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </fieldset>
         </>
@@ -201,8 +225,8 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
   const submitted = policies.find(({ submissionHash, activationHash }) => submissionHash && !activationHash);
   const candidate = submitted?.version ?? pending ?? next?.version;
   const checking = Boolean(pending || submitted);
-  const live = readiness.data?.live === true;
-  const canActivate = live && !project.archived && !submitted;
+  const canPublish = readiness.data?.policyPublication === true;
+  const canActivate = canPublish && !project.archived && !submitted;
   const sim = viewHref("sim", project.id);
 
   function refresh(updated?: Project) {
@@ -255,20 +279,6 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
     }
   }
 
-  async function checkSavedPublication(version: number) {
-    const [{ project: updated }, latest] = await Promise.all([
-      apiRequest<{ project: Project }>(path),
-      apiRequest<{ policies: PolicyVersion[] }>(root),
-    ]);
-    resource.replace(latest);
-    const saved = latest.policies.find((item) => item.version === version);
-    const text = saved?.activationHash ? "Version " + version + " was confirmed on Atlantic."
-      : saved?.submissionHash ? "Version " + version + " is awaiting Atlantic confirmation."
-      : updated.pendingPolicyVersion === version ? "Version " + version + " is queued. Live activation is unavailable."
-      : "Version " + version + " is saved as a draft.";
-    return { project: updated, feedback: { text, tone: "neutral" as const } };
-  }
-
   async function publication(version: number, action: PublicationAction) {
     setOperation(action);
     setPublicationFeedback(undefined);
@@ -279,7 +289,7 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
         const text = updated.activeVersion === version ? "Version " + version + " is already active." : "Publication request cancelled. The draft is saved.";
         setPublicationFeedback({ text, tone: "positive" });
       } else {
-        const result = action === "check" && !live ? await checkSavedPublication(version) : await activate(version);
+        const result = await activate(version);
         updated = result.project;
         setPublicationFeedback(result.feedback);
       }
@@ -295,9 +305,12 @@ export function Flow({ project, onSave }: { project: Project; onSave: (updated?:
     <div className="page-stack">
       <PageHeader title="SponsorFlow" description="Define who can request sponsorship, which calls are eligible, and the maximum gas exposure." />
       {project.archived ? <Notice>Restore this project in SponsorHub to make policy changes.</Notice> : null}
-      {!project.archived && readiness.loading ? <Loading>Checking the Atlantic provider</Loading> : null}
-      {!project.archived && !readiness.loading && !live ? (
-        <Notice>Live activation is unavailable. Save drafts and preview them in SponsorSim while SponsorOS prepares live sponsorship. <button className="text-link" type="button" onClick={readiness.refresh}>Refresh provider status</button></Notice>
+      {!project.archived && readiness.loading ? <Loading>Checking Atlantic capabilities</Loading> : null}
+      {!project.archived && !readiness.loading && !canPublish ? (
+        <Notice>Policy activation is unavailable. You can save and preview drafts in SponsorSim. <button className="text-link" type="button" onClick={readiness.refresh}>Refresh provider status</button></Notice>
+      ) : null}
+      {!project.archived && canPublish && readiness.data?.live !== true ? (
+        <Notice tone="neutral">Policy activation is available. Sponsored execution is awaiting SponsorOS setup.</Notice>
       ) : null}
       {candidate && !project.archived ? (
         <section className="workflow-banner" aria-labelledby="publication-heading">

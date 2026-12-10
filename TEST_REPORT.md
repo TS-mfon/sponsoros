@@ -1,5 +1,21 @@
 # SponsorOS test report
 
+## Developer onboarding and SponsorKit quickstart
+
+December 10, 2026. The project overview uses saved state to select the next action. The browser suite followed signup, project creation, policy configuration, and a saved-policy preview. It also created a scoped server key in the SDK quickstart, authenticated a project read with it, and checked the mobile layouts and Activity request IDs. [Public integration research](docs/PRIVY_RESEARCH.md) · [Browser checks](apps/web/tests/workspace.spec.ts)
+
+The builds and type checks passed, with 92 TypeScript tests, six wire tests, 17 Foundry tests and 12 local Playwright tests. SDK and service line coverage reached 93.04%. A standalone installation of the tarball exercised the project and quota reads, typed credential errors and the explicit send guard. [Quickstart release output](evidence/tests/sdk-quickstart-release.txt)
+
+The promoted Vercel deployment served the new quickstart and issued a project key. Connection timeouts interrupted the hosted test's follow-up authenticated read. The browser test passed through revocation in the local suite with MongoDB. The production test key and session were revoked, and the saved test logs were redacted. The npm registry audit endpoint timed out on this release. Dependency manifests and the lockfile are unchanged from the earlier clean audit. [Quickstart release output](evidence/tests/sdk-quickstart-release.txt)
+
+## Confirmed policy publication and hosted SponsorKit verification
+
+December 10, 2026. SponsorFlow reports invalid fields when a submission is blocked and checks queued transactions through the activation endpoint while readiness loads. SponsorHub selects a newly created project without waiting for a page request. The CLI preserves the recorded request ID and the retry key and can verify a published policy and its quota while native execution is unavailable.
+
+The release passed workspace and script type checks, 89 TypeScript tests, six wire tests, 17 Foundry tests and 11 local Playwright tests. SDK and service line coverage reached 92.89%. The cached local Next.js build aborted during type checking. A clean local build completed and supplied the artifact for the browser suite. [Release verification output](evidence/tests/policy-publication-release.txt)
+
+The packed SDK verified policy v3, a cleared publication request and the on-chain quota through production HTTPS. It recorded three new `NONZERO_VALUE` rejections, retrieved all three, and recovered the same request ID on retry. SponsorWatch has 47 recorded rejections for the verification project. Each new request stopped before broadcast and incurred zero transaction fees. The allowed call returned `ELIGIBLE` from the policy preview and `LIVE_UNAVAILABLE` from live eligibility. [Confirmed policy](evidence/atlantic-policy-v3.json) · [Hosted SDK output](evidence/tests/policy-publication-release.txt) · [Submission evidence](SUBMISSION_PROOF.md)
+
 ## Atlantic deployment and direct policy activation
 
 December 9, 2026. QuotaGuard and PositiveCounter deployed through Pharos’s public Atlantic RPC on chain `688689`. Both receipts passed the three-confirmation check, and the transaction inputs matched the compiled deployments. The deployed guard reported the configured operator and issuer and supported the eight-field `willPay` selector. A separate confirmed owner transaction allocated four slots for the version 2 project, matching its saved weekly request limit. The issuer received `0.001 PHRS` and the operator held `0.006340715 PHRS` after deployment and allocation. [Deployment receipts](evidence/atlantic-deployment.json) · [Funding and allocation receipts](evidence/atlantic-project-allocation.json)

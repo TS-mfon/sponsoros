@@ -22,7 +22,7 @@ Project API key creation returns `{ key, secret }` once. `key` contains `id`, `n
 | Method and path | Access | Success |
 | --- | --- | --- |
 | GET `/health` | Public | `200 { status: "ok" }` after a database ping. |
-| GET `/readiness` | Public | `200 { network, chainId, live, operatorAvailable, blockers }`. |
+| GET `/readiness` | Public | `200 { network, chainId, policyPublication, live, operatorAvailable, blockers }`. Older deployments may omit `policyPublication`. |
 | POST `/accounts` | Public, same origin | `201` account profile and `Set-Cookie`. |
 | GET `/session` | Public, optional credential | `200 { role: "anonymous" }`, `{ role: "api" }` or the signed-in account profile. |
 | POST `/sessions` | Public, same origin | `201` account profile and `Set-Cookie`. |
@@ -37,7 +37,7 @@ Project API key creation returns `{ key, secret }` once. `key` contains `id`, `n
 | POST `/projects/{id}/policies/{version}/preview` | Owner session or project key | Evaluate `{ transaction }` against the saved version. Returns `200 { mode: "draft", version, eligibility }`. |
 | POST `/projects/{id}/policies/{version}/publish` | Owner session | Request publication or recheck the same request. Returns `202 { state: "queued", project }` or `200 { state: "active", project }`. |
 | DELETE `/projects/{id}/policies/{version}/publish` | Owner session | Cancel a matching queued request before submission. Returns `200 { project }`. |
-| POST `/projects/{id}/policies/{version}/activate` | Owner session | Verify the sponsor pool and this project's confirmed allocation, then publish the saved version immediately. Returns `200 { project }` after confirmation. |
+| POST `/projects/{id}/policies/{version}/activate` | Owner session | Verify the configured contract, owner and this project's confirmed positive QuotaGuard allocation, then submit the exact saved version. Returns `200 { project }` after verified confirmation. |
 | POST `/projects/{id}/pause` | Owner session | Provide `{ paused: boolean }`. Returns `200 { project }` after changing the pause state. |
 | GET `/projects/{id}/keys` | Owner session | `200 { keys }` with key metadata. |
 | POST `/projects/{id}/keys` | Owner session | Provide `{ name }`. Returns `201 { key, secret }`. |
@@ -53,11 +53,11 @@ Project API key creation returns `{ key, secret }` once. `key` contains `id`, `n
 | POST `/publish-policies` | Managed operations key and project key | Queue the specified project and version using `{ projectId, version }`. Returns `202 { state: "queued", project }` or `200 { state: "active", project }` for an already confirmed version. This route records the request. The scheduled worker handles publication. |
 | GET `/reconcile` | Scheduled job | Refresh pending requests and return `200 { status: "ok", live }`. |
 
-`readiness.live` describes the host's Atlantic configuration. Check the project, its publication and the live eligibility result to determine whether an individual action can be sponsored. `operatorAvailable` describes the availability of the account service configuration. Use `/health` to check the database connection. [Route implementation](packages/service/src/service.ts) · [Readiness fallback](packages/service/src/runtime.ts)
+`readiness.policyPublication` indicates that the deployment has a configured Atlantic policy publisher. The owner route checks each project's allocation and publication outcome. `readiness.live` indicates that the native `0x53` runtime is configured, including the deployment's activation and Registry bindings and settlement settings. Native execution also requires an activated sender, a funded sponsor vault and an eligible call under the confirmed policy. `operatorAvailable` describes the availability of the account service configuration. Use `/health` to check the database connection. [Route implementation](packages/service/src/service.ts) · [Readiness fallback](packages/service/src/runtime.ts)
 
 ## Projects and policy publication
 
-`Project` includes `id`, `name`, `description`, `dappUrl`, `archived`, `paused`, `liveSponsorship`, `activeVersion`, `pendingPolicyVersion`, `publicationRequestedAt` and `createdAt`. Provisioned projects have `liveSponsorship: true`. Archiving pauses sponsorship and retains historical reads. Restoring an archived project preserves its pause state until resumed.
+`Project` includes `id`, `name`, `description`, `dappUrl`, `archived`, `paused`, `liveSponsorship`, `activeVersion`, `pendingPolicyVersion`, `publicationRequestedAt` and `createdAt`. Projects authorized for the managed sponsor have `liveSponsorship: true`. Native execution also depends on the deployment's `live` flag and current eligibility. Archiving pauses sponsorship and retains historical reads. Restoring an archived project preserves its pause state until resumed.
 
 `PolicyVersion` includes `version`, `createdAt`, `policy`, `submissionHash` and `activationHash`. `submissionHash` identifies the submitted policy write while confirmation is pending. `activationHash` identifies the confirmed publication. An unpublished version has a `null` activation hash.
 
@@ -80,7 +80,7 @@ All transaction inputs use `{ transaction: { sender, to, data, value?, gasLimit?
 
 `Eligibility` includes `eligible: boolean`, `code`, `message` and optional `evidence`. Both `eligible: true` and `eligible: false` are valid HTTP 200 decisions. A draft preview evaluates saved rules without checking the sender's activation, current gas estimate or on-chain counters. Live eligibility adds those checks and can report `evidence.exposureWei` from the on-chain sponsor preview. Exposure is a maximum fee amount. Settlement reports actual charged fees separately.
 
-`Quota` contains `source`, `paused`, `limits`, optional `used`, `remaining`, `window` and `message`. `limits`, when present, contains `walletDaily`, `walletWeekly`, `projectDaily`, `projectWeekly`, `dailyBudgetWei`, `weeklyBudgetWei`, `maxGas` and `maxFeePerGasWei`. `source: "onchain"` signals a read from QuotaGuard. `source: "unavailable"` means the host has no verified live allowance to return and `limits` can be `null`. On-chain used and remaining counters reflect reserved quotas or wei, with wallet totals tied to the requested address. [Eligibility and quota](packages/service/src/requests.ts) · [On-chain decisions](packages/service/src/guard-abi.ts)
+`Quota` contains `source`, `paused`, `limits`, optional `used`, `remaining`, `window` and `message`. `limits`, when present, contains `walletDaily`, `walletWeekly`, `projectDaily`, `projectWeekly`, `dailyBudgetWei`, `weeklyBudgetWei`, `maxGas` and `maxFeePerGasWei`. `source: "onchain"` signals a read from QuotaGuard for an approved project with a published policy. This read needs the publication adapter and can succeed while native execution readiness is false. With `source: "unavailable"`, `limits` can be `null`. On-chain used and remaining counters reflect reserved quotas or wei, with wallet totals tied to the requested address. [Eligibility and quota](packages/service/src/requests.ts) · [On-chain decisions](packages/service/src/guard-abi.ts)
 
 ## Native requests
 
@@ -163,6 +163,7 @@ The table gives the meaning of each code. Preview and live eligibility return HT
 | `POLICY_VERSION_ORDER`, `PUBLICATION_VERSION_ORDER`, `PUBLICATION_VERSION_CHANGED` | A newer version is active or queued, or the pending version changed before cancellation. Refresh the project. |
 | `PUBLICATION_IN_PROGRESS`, `PUBLICATION_PENDING` | A submitted policy write is awaiting confirmation. Recheck the existing version. The queue can return HTTP 202. |
 | `PROJECT_FUNDING_REQUIRED`, `PROJECT_FUNDING_CHANGED` | A confirmed allocation is missing or its operator grant changed during publication. The request can remain queued while the managed sponsor is checked. |
+| `SPONSOR_OPERATOR_MISMATCH`, `SPONSOR_INTERFACE_MISMATCH` | The configured signer is not the contract owner or the contract cannot verify the eight-field payer interface. Check the deployed QuotaGuard and the deployment's operator configuration. |
 | `POLICY_SUPERSEDED`, `PUBLICATION_MISMATCH`, `PUBLICATION_EVIDENCE_UNAVAILABLE`, `SPONSOR_WRITE_REVERTED` | The chain could not confirm this policy or reservation write as expected. Inspect the version, transaction and evidence before changing it. |
 | `IDEMPOTENCY_CONFLICT`, `RESERVATION_CONFLICT` | The existing request or reservation contains different terms. Use the original intent for the original key. |
 | `REQUEST_UNAVAILABLE`, `RESERVATION_PENDING` | Persistence or chain confirmation is incomplete. Retry the original request with the same key. |

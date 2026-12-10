@@ -1,7 +1,22 @@
 import { readFile } from 'node:fs/promises';
 
+interface RecoveryDetails {
+  requestId?: string;
+  idempotencyKey?: string;
+}
+
+export function recoveryDetails(value: unknown): RecoveryDetails | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { requestId, idempotencyKey } = value as Record<string, unknown>;
+  const validId = typeof requestId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId);
+  const validKey = typeof idempotencyKey === 'string' && /^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey) &&
+    !/^so_[A-Za-z0-9_-]{43}$/.test(idempotencyKey);
+  if (!validId && !validKey) return undefined;
+  return { ...(validId && { requestId }), ...(validKey && { idempotencyKey }) };
+}
+
 export class CliError extends Error {
-  constructor(message: string, readonly code = 'CLI_ERROR', readonly status?: number) {
+  constructor(message: string, readonly code = 'CLI_ERROR', readonly status?: number, readonly details?: RecoveryDetails) {
     super(message);
     this.name = 'CliError';
   }
@@ -137,18 +152,20 @@ export class CliApi {
         cache: 'no-store',
       });
     } catch {
-      throw new CliError('The SponsorOS API did not respond within the request limit.', 'NETWORK_ERROR');
+      throw new CliError('The SponsorOS API did not respond within the request limit.', 'NETWORK_ERROR', undefined,
+        recoveryDetails({ idempotencyKey: options.idempotencyKey }));
     }
 
     const responseBody: unknown = response.status === 204 ? undefined : await response.json().catch(() => undefined);
     if (!response.ok) {
       const error = typeof responseBody === 'object' && responseBody !== null
-        ? (responseBody as { error?: { code?: unknown; message?: unknown } }).error
+        ? (responseBody as { error?: { code?: unknown; message?: unknown; details?: { requestId?: unknown } } }).error
         : undefined;
       throw new CliError(
         typeof error?.message === 'string' ? error.message : 'The API returned HTTP ' + response.status + '.',
         typeof error?.code === 'string' ? error.code : 'HTTP_ERROR',
         response.status,
+        recoveryDetails({ requestId: error?.details?.requestId, idempotencyKey: options.idempotencyKey }),
       );
     }
     if (response.status !== 204 && responseBody === undefined) {

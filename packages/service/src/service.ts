@@ -76,6 +76,7 @@ export function createService(options: ServiceOptions) {
   function ready() {
     return {
       network: 'pharos-atlantic', chainId: 688689,
+      policyPublication: !!chain?.policyPublication,
       live: !!chain?.enabled,
       operatorAvailable: true,
       blockers: chain?.enabled ? (chain.blockers ?? []) : (chain?.blockers?.length ? chain.blockers : ['Atlantic sponsorship configuration is unavailable.']),
@@ -247,10 +248,8 @@ export function createService(options: ServiceOptions) {
           throw new ServiceError(401, 'AUTHENTICATION_REQUIRED', 'A reconciliation credential is required.');
         }
         await initialize();
-        if (chain?.enabled) {
-          if (path === 'reconcile') await reconcileRequests(db, chain);
-          else await reconcilePublications(db, chain);
-        }
+        if (path === 'reconcile' && chain?.enabled) await reconcileRequests(db, chain);
+        if (path === 'publish-policies' && chain?.policyPublication) await reconcilePublications(db, chain);
         return json({ status: 'ok', live: Boolean(chain?.enabled) });
       }
       if (request.method === 'GET' && path === 'health') {

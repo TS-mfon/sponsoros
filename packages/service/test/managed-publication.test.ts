@@ -22,10 +22,10 @@ beforeEach(async () => {
 });
 afterAll(async () => { await database?.stop(); });
 
-function fixtureAdapter(check: ChainAdapter['checkFunding']) {
+function fixtureAdapter(check: ChainAdapter['checkAllocation']) {
   return {
-    ...atlanticFromEnvironment({}), enabled: true,
-    checkFunding: vi.fn(check),
+    ...atlanticFromEnvironment({}), enabled: false, policyPublication: true,
+    checkAllocation: vi.fn(check),
     publish: vi.fn<ChainAdapter['publish']>(async () => ({ hash: activationHash })),
     reserve: vi.fn<ChainAdapter['reserve']>(),
     setPaused: vi.fn<ChainAdapter['setPaused']>(),
@@ -39,7 +39,7 @@ async function project() {
   return { id, owner, version };
 }
 
-test('activates a newly allocated project without a prior publication request', async () => {
+test('activates a newly allocated project without native sponsorship or a publication request', async () => {
   const target = await project();
   const chain = fixtureAdapter(async () => ({ projectPaused: false }));
   const result = await activatePolicy(db, target.owner, target.id, target.version, chain);
@@ -47,7 +47,7 @@ test('activates a newly allocated project without a prior publication request', 
   assert.equal(result.pendingPolicyVersion, null);
   assert.equal(result.liveSponsorship, true);
   assert.equal((await listPolicies(db, target.id))[0]?.activationHash, activationHash);
-  assert.deepEqual(chain.checkFunding.mock.calls, [[target.id]]);
+  assert.deepEqual(chain.checkAllocation.mock.calls, [[target.id]]);
   assert.equal(chain.publish.mock.calls.length, 1);
 });
 
@@ -76,7 +76,7 @@ test('recovers a submitted direct activation without signing the policy twice', 
   assert.equal((await listPolicies(db, target.id))[0]?.submissionHash, activationHash);
   await reconcilePublications(db, chain);
   assert.equal(chain.publish.mock.calls[1]?.[0].submittedHash, activationHash);
-  assert.equal(chain.checkFunding.mock.calls.length, 1);
+  assert.equal(chain.checkAllocation.mock.calls.length, 1);
   const active = await findProject(db, target.id);
   assert.equal(active.active_version, target.version);
   assert.equal(active.pending_policy_version, null);
@@ -92,7 +92,7 @@ test('queues without a chain and publishes after confirming the exact project al
   const prepared = await requestPolicyPublication(db, 'service', target.id, target.version);
   assert.equal(prepared.state, 'queued');
   assert.equal((await findProject(db, target.id)).live_sponsorship, undefined);
-  assert.equal(chain.checkFunding.mock.calls.length, 0);
+  assert.equal(chain.checkAllocation.mock.calls.length, 0);
 
   await reconcilePublications(db, chain);
   const updated = await findProject(db, target.id);
@@ -100,22 +100,22 @@ test('queues without a chain and publishes after confirming the exact project al
   assert.equal(updated.active_version, target.version);
   assert.equal(updated.pending_policy_version, null);
   assert.equal((await listPolicies(db, target.id))[0]?.activationHash, activationHash);
-  assert.deepEqual(chain.checkFunding.mock.calls, [[target.id]]);
+  assert.deepEqual(chain.checkAllocation.mock.calls, [[target.id]]);
   assert.equal(chain.publish.mock.calls[0]?.[0].projectId, target.id);
   assert.equal(chain.publish.mock.calls.length, 1);
   assert.equal(chain.reserve.mock.calls.length, 0);
   assert.equal((await findProject(db, unrelated.id)).live_sponsorship, undefined);
 });
 
-test.each(['PROJECT_FUNDING_REQUIRED', 'POOL_UNAVAILABLE'])('keeps the project queued when Atlantic reports %s', async (code) => {
+test('keeps the project queued while there is no confirmed Atlantic allocation', async () => {
   const target = await project();
-  const chain = fixtureAdapter(async () => { throw new ServiceError(422, code, 'Funding is unavailable.'); });
+  const chain = fixtureAdapter(async () => { throw new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Allocation is unavailable.'); });
   const result = await requestPolicyPublication(db, target.owner, target.id, target.version, chain);
   assert.equal(result.state, 'queued');
   assert.equal(result.project.liveSponsorship, false);
   assert.equal(result.project.pendingPolicyVersion, target.version);
   assert.equal((await findProject(db, target.id)).live_sponsorship, undefined);
-  assert.deepEqual(chain.checkFunding.mock.calls, [[target.id]]);
+  assert.deepEqual(chain.checkAllocation.mock.calls, [[target.id]]);
   assert.equal(chain.publish.mock.calls.length, 0);
   assert.equal(chain.setPaused.mock.calls.length, 0);
 });
@@ -131,7 +131,7 @@ test('retains an explicit withdrawal and skips its queued version', async () => 
   assert.equal(updated.live_sponsorship, false);
   assert.equal(updated.active_version, null);
   assert.equal(updated.publication_attempted_at, null);
-  assert.equal(chain.checkFunding.mock.calls.length, 0);
+  assert.equal(chain.checkAllocation.mock.calls.length, 0);
   assert.equal(chain.publish.mock.calls.length, 0);
 });
 
@@ -153,14 +153,14 @@ test('retries older projects even while fresh unprovisioned requests are waiting
   await requestPolicyPublication(db, 'service', older.id, older.version);
   const unavailable = fixtureAdapter(async () => { throw new ServiceError(422, 'PROJECT_FUNDING_REQUIRED', 'Funding is unavailable.'); });
   await reconcilePublications(db, unavailable);
-  assert.deepEqual(unavailable.checkFunding.mock.calls, [[older.id]]);
+  assert.deepEqual(unavailable.checkAllocation.mock.calls, [[older.id]]);
   await db.collection('projects').updateOne({ id: older.id }, { $set: { publication_attempted_at: new Date(0) } });
 
   const recent = await project();
   await requestPolicyPublication(db, 'service', recent.id, recent.version);
   const available = fixtureAdapter(async () => ({ projectPaused: false }));
   await reconcilePublications(db, available);
-  assert.deepEqual(available.checkFunding.mock.calls, [[older.id]]);
+  assert.deepEqual(available.checkAllocation.mock.calls, [[older.id]]);
   assert.equal((await findProject(db, older.id)).active_version, older.version);
   assert.equal((await findProject(db, recent.id)).pending_policy_version, recent.version);
 });

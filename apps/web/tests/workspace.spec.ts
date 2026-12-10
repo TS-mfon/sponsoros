@@ -19,7 +19,7 @@ async function createAccount(page: Page, account = newAccount()) {
 
 async function createProject(page: Page) {
   const tools = page.getByRole("navigation", { name: "Workspace tools" });
-  await tools.getByRole("link", { name: "SponsorHub Projects & access" }).click();
+  await tools.getByRole("link", { name: "Projects SponsorHub" }).click();
   await expect(page.getByRole("heading", { name: "SponsorHub" })).toBeVisible();
   const create = page.getByRole("button", { name: "New project" });
   if (await create.isVisible()) await create.click();
@@ -64,7 +64,19 @@ test("creates private workspaces and restores the original workspace after signi
   await expect(page).toHaveURL(/\/workspace\/signup$/);
   await createAccount(page, first);
   await expect(page.getByText(first.email, { exact: true })).toBeVisible();
-  const project = await createProject(page);
+  const selectedProjectRoute = (url: URL) => url.pathname === "/workspace/hub" && url.searchParams.has("project");
+  const navigationGate = Promise.withResolvers<void>();
+  await page.route(selectedProjectRoute, async (route) => {
+    await navigationGate.promise;
+    await route.continue();
+  });
+  let project: Awaited<ReturnType<typeof createProject>>;
+  try {
+    project = await createProject(page);
+  } finally {
+    navigationGate.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
   const projectPath = "/workspace/hub?project=" + project.id;
 
   const other = await browser.newContext({ baseURL });
@@ -100,24 +112,37 @@ test("creates private workspaces and restores the original workspace after signi
 });
 
 test("validates and saves a draft without queuing publication, then previews a transaction", async ({ page }) => {
+  test.slow();
   await page.goto("/workspace/signup");
   await createAccount(page);
+  await expect(page.getByRole("link", { name: "Create a project", exact: true })).toBeVisible();
   const project = await createProject(page);
   const projectPath = "/api/v1/projects/" + project.id;
   const tools = page.getByRole("navigation", { name: "Workspace tools" });
 
-  await tools.getByRole("link", { name: "SponsorFlow Policies" }).click();
+  await tools.getByRole("link", { name: "Project overview", exact: true }).click();
+  await page.getByRole("link", { name: "Set sponsorship rules", exact: true }).click();
   const readiness = await (await page.request.get("/api/v1/readiness")).json();
   const liveActivation = page.getByRole("button", { name: "Save and activate" });
   await expect(liveActivation).toBeVisible();
-  if (!readiness.live) {
+  if (!readiness.policyPublication) {
     await expect(liveActivation).toBeDisabled();
-    await expect(page.getByText("Live activation is unavailable.", { exact: false })).toBeVisible();
+    await expect(page.getByText("Policy activation is unavailable.", { exact: false })).toBeVisible();
   }
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Wallet allowlist" })).toBeVisible();
+  await expect(page.getByLabel("Wallet allowlist")).toBeFocused();
   await page.getByLabel("Wallet allowlist").fill(wallet);
   await page.getByRole("button", { name: "Use test call", exact: true }).click();
   await expect(page.getByLabel(/Contract address/).first()).toHaveValue(target);
   await expect(page.getByLabel(/Function selector/).first()).toHaveValue(selector);
+  const advanced = page.getByRole("button", { name: "Advanced limits" });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByLabel("Wallet daily requests")).toBeVisible();
+  await expect(page.getByLabel("Gas limit per request")).toBeHidden();
+  await advanced.click();
+  await expect(page.getByLabel("Gas limit per request")).toHaveValue("250000");
+  await advanced.click();
   await page.getByRole("button", { name: "Validate policy" }).click();
   await expect(page.getByText("Policy validation passed.")).toBeVisible();
   expect(await (await page.request.get(projectPath + "/policies")).json()).toEqual({ policies: [] });
@@ -129,7 +154,7 @@ test("validates and saves a draft without queuing publication, then previews a t
   expect(await (await page.request.get(projectPath + "/policies")).json()).toMatchObject({
     policies: [{ version: 1, activationHash: null, submissionHash: null }],
   });
-  if (!readiness.live) {
+  if (!readiness.policyPublication) {
     const unavailable = await page.request.post(projectPath + "/policies/1/activate", {
       headers: { origin: new URL(page.url()).origin },
     });
@@ -141,8 +166,9 @@ test("validates and saves a draft without queuing publication, then previews a t
   }
   await page.reload();
   await expect(page.getByRole("heading", { name: "Activate version 1" })).toBeVisible();
-  if (!readiness.live) await expect(page.getByRole("button", { name: "Activate saved version" })).toBeDisabled();
-  await page.getByRole("link", { name: "Preview saved rules" }).click();
+  if (!readiness.policyPublication) await expect(page.getByRole("button", { name: "Activate saved version" })).toBeDisabled();
+  await tools.getByRole("link", { name: "Project overview", exact: true }).click();
+  await page.getByRole("link", { name: "Preview saved policy", exact: true }).click();
   await page.getByRole("button", { name: "Load saved call" }).click();
   await expect(page.getByLabel("Sender address")).toHaveValue(wallet);
   await expect(page.getByLabel("Target contract")).toHaveValue(target.toLowerCase());
@@ -153,7 +179,7 @@ test("validates and saves a draft without queuing publication, then previews a t
   await page.getByRole("button", { name: "Check eligibility", exact: true }).click();
   await expect(page.getByText("NO_ACTIVE_POLICY", { exact: true })).toBeVisible();
 
-  await tools.getByRole("link", { name: "QuotaGuard Usage & limits" }).click();
+  await tools.getByRole("link", { name: "Quotas QuotaGuard" }).click();
   await expect(page.getByRole("heading", { name: "QuotaGuard" })).toBeVisible();
   await page.getByLabel(/Wallet address/).fill(wallet);
   const quota = page.waitForResponse((value) => new URL(value.url()).searchParams.get("wallet") === wallet);
@@ -165,18 +191,71 @@ test("validates and saves a draft without queuing publication, then previews a t
   await page.getByRole("button", { name: "Confirm resume" }).click();
   await expect(page.getByRole("button", { name: "Pause sponsorship" })).toBeVisible();
 
-  await tools.getByRole("link", { name: "SponsorWatch Transactions" }).click();
+  await tools.getByRole("link", { name: "Activity SponsorWatch" }).click();
+  await expect(page.getByRole("heading", { name: "SponsorWatch", exact: true })).toBeVisible();
   await expect(page.getByText("No activity for this project")).toBeVisible();
 });
 
-test("checks and cancels an existing publication queue entry without changing its draft", async ({ page }) => {
+test("uses the direct activation route when only policy publication is available", async ({ page, baseURL }) => {
+  const host = baseURL ? new URL(baseURL).hostname : "";
   const readiness = await (await page.request.get("/api/v1/readiness")).json();
-  test.skip(readiness.live, "The legacy queue fixture requires an unavailable live provider.");
+  const publicationReady = readiness.policyPublication === true;
+  test.skip(readiness.live === true, "This check requires native sponsorship to be unavailable.");
+  test.skip(!publicationReady && !["127.0.0.1", "localhost", "[::1]"].includes(host), "The readiness override is for loopback only.");
+  let publicationAvailable = true;
+  if (!publicationReady) {
+    await page.route("**/api/v1/readiness", async (route) => {
+      const response = await route.fetch();
+      const actual = await response.json();
+      await route.fulfill({ response, json: { ...actual, policyPublication: publicationAvailable, live: false } });
+    });
+  }
+  await page.goto("/workspace/signup");
+  await createAccount(page);
+  const readinessPanel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Network readiness" }) });
+  await expect(readinessPanel).toContainText(/Policy activation\s*Available/);
+  await expect(readinessPanel).toContainText(/Sponsored execution\s*Unavailable/);
+  const project = await createProject(page);
+  const path = "/api/v1/projects/" + project.id;
+  await page.getByRole("navigation", { name: "Workspace tools" }).getByRole("link", { name: "Policies SponsorFlow" }).click();
+  await page.getByLabel("Wallet allowlist").fill(wallet);
+  await page.getByRole("button", { name: "Use test call", exact: true }).click();
+  const activate = page.getByRole("button", { name: "Save and activate", exact: true });
+  await expect(activate).toBeEnabled();
+  await expect(page.getByText("Policy activation is available.", { exact: false })).toBeVisible();
+  await expect(page.getByText("Sponsored execution is awaiting SponsorOS setup.", { exact: false })).toBeVisible();
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() !== "POST" || !pathname.startsWith(path + "/policies")) return;
+    writes.push(pathname);
+    // Subsequent readiness loads observe the offline state again.
+    if (pathname.endsWith("/activate")) publicationAvailable = false;
+  });
+  const activation = page.waitForResponse((response) => new URL(response.url()).pathname === path + "/policies/1/activate");
+  await activate.click();
+  const attempted = await activation;
+  expect(attempted.status()).toBe(publicationReady ? 422 : 503);
+  expect(await attempted.json()).toMatchObject({ error: { code: publicationReady ? "PROJECT_FUNDING_REQUIRED" : "LIVE_UNAVAILABLE" } });
+  await expect(page.getByText("Policy version 1 was saved.", { exact: false })).toBeVisible();
+  if (!publicationReady) await expect(activate).toBeDisabled();
+  expect(writes).toEqual([path + "/policies", path + "/policies/1/activate"]);
+  expect(await (await page.request.get(path)).json()).toMatchObject({
+    project: { activeVersion: null, pendingPolicyVersion: null },
+  });
+  expect(await (await page.request.get(path + "/policies")).json()).toMatchObject({
+    policies: [{ version: 1, activationHash: null, submissionHash: null }],
+  });
+});
+
+test("checks and cancels an existing publication queue entry without changing its draft", async ({ page }) => {
+  test.slow();
+  const readiness = await (await page.request.get("/api/v1/readiness")).json();
   await page.goto("/workspace/signup");
   await createAccount(page);
   const project = await createProject(page);
   const projectPath = "/api/v1/projects/" + project.id;
-  await page.getByRole("navigation", { name: "Workspace tools" }).getByRole("link", { name: "SponsorFlow Policies" }).click();
+  await page.getByRole("navigation", { name: "Workspace tools" }).getByRole("link", { name: "Policies SponsorFlow" }).click();
   await page.getByLabel("Wallet allowlist").fill(wallet);
   await page.getByRole("button", { name: "Use test call", exact: true }).click();
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
@@ -187,10 +266,26 @@ test("checks and cancels an existing publication queue entry without changing it
   expect(saved.status()).toBe(201);
   const queued = await page.request.post(projectPath + "/policies/2/publish", { headers });
   expect(queued.status()).toBe(202);
+  const readinessGate = Promise.withResolvers<void>();
+  await page.route("**/api/v1/readiness", async (route) => {
+    await readinessGate.promise;
+    await route.continue();
+  });
   await page.reload();
   await expect(page.getByRole("heading", { name: "Publication requested for version 2" })).toBeVisible();
-  await page.getByRole("button", { name: "Check publication" }).click();
-  await expect(page.getByText("Version 2 is queued.", { exact: false })).toBeVisible();
+  try {
+    const check = page.waitForResponse((response) => new URL(response.url()).pathname === projectPath + "/policies/2/activate", { timeout: 8_000 });
+    await page.getByRole("button", { name: "Check publication" }).click();
+    const response = await check;
+    expect(await response.json()).toMatchObject({ error: { code: readiness.policyPublication ? "PROJECT_FUNDING_REQUIRED" : "LIVE_UNAVAILABLE" } });
+  } finally {
+    readinessGate.resolve();
+  }
+  if (readiness.policyPublication) {
+    await expect(page.getByText("Policy activation needs a confirmed QuotaGuard allocation", { exact: false })).toBeVisible();
+  } else {
+    await expect(page.getByRole("alert").filter({ hasText: "Atlantic policy publication is unavailable." })).toBeVisible();
+  }
   await page.getByRole("button", { name: "Cancel request" }).click();
   await expect(page.getByText("Publication request cancelled. The draft is saved.")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Activate version 2" })).toBeVisible();
@@ -220,6 +315,42 @@ test("serves the installable SDK from the integration guide", async ({ page }) =
   expect((await skill.body()).subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
 });
 
+test("sets up the SDK from the workspace with a real project key and a read-only first call", async ({ page }) => {
+  await page.goto("/workspace/signup");
+  await createAccount(page);
+  const { id, name } = await createProject(page);
+  await page.goto("/workspace/kit?project=" + id);
+
+  const connection = page.getByRole("region", { name: "Connect your project" });
+  await expect(connection.getByText(name, { exact: true })).toBeVisible();
+  await expect(connection.locator("code").filter({ hasText: id })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Make your first SDK request" })).toBeVisible();
+  await expect(page.locator("pre").filter({ hasText: "client.project.get()" })).toBeVisible();
+
+  const keyPath = "/api/v1/projects/" + id + "/keys";
+  const keyResponse = page.waitForResponse((response) => new URL(response.url()).pathname === keyPath && response.request().method() === "POST");
+  await connection.getByRole("button", { name: "Create API key", exact: true }).click();
+  const created = await keyResponse;
+  expect(created.status()).toBe(201);
+  const { key, secret } = await created.json();
+  try {
+    await expect(connection.getByText("Copy your new key", { exact: true })).toBeVisible();
+    const verified = await page.request.get("/api/v1/projects/" + id, { headers: { Authorization: "Bearer " + secret } })
+      .catch(() => { throw new Error("The test could not reach the authenticated project endpoint."); });
+    expect(await verified.json()).toMatchObject({ project: { id, name } });
+    await connection.getByRole("button", { name: "Done", exact: true }).click();
+    await expect(connection.getByText("Copy your new key", { exact: true })).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Check a policy", exact: true }).click();
+    await expect(page.locator("pre").filter({ hasText: "client.policies.preview(" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open request tester", exact: true })).toHaveAttribute("href", "/workspace/sim?project=" + id);
+  } finally {
+    const revoked = await page.request.delete(keyPath + "/" + key.id, { headers: { Origin: new URL(page.url()).origin } })
+      .catch(() => { throw new Error("The test could not reach the disposable key revocation endpoint."); });
+    expect(revoked.status()).toBe(204);
+  }
+});
+
 test("issues and revokes a scoped key in a persisted project", async ({ page }) => {
   await page.goto("/workspace/signup");
   await createAccount(page);
@@ -230,7 +361,7 @@ test("issues and revokes a scoped key in a persisted project", async ({ page }) 
   await page.getByLabel("Key name").fill("Server integration");
   await page.getByRole("button", { name: "Create API key" }).click();
   await expect(page.getByText("Copy your new key")).toBeVisible();
-  const secret = await page.locator(".secret-panel code").textContent();
+  const secret = await page.locator(".secret-panel > code").textContent();
   const headers = { authorization: "Bearer " + secret };
   const quotas = "/api/v1/projects/" + project + "/quotas";
   expect((await page.request.get(quotas, { headers })).status()).toBe(200);
@@ -240,13 +371,16 @@ test("issues and revokes a scoped key in a persisted project", async ({ page }) 
     data: { transaction: { sender: wallet, to: target, data: selector, value: "0" } },
   });
   expect(rejected.status()).toBe(409);
-  expect(await rejected.json()).toMatchObject({ error: { code: "NO_ACTIVE_POLICY", details: { requestId: expect.any(String) } } });
+  const decision = await rejected.json();
+  expect(decision).toMatchObject({ error: { code: "NO_ACTIVE_POLICY", details: { requestId: expect.any(String) } } });
   const tools = page.getByRole("navigation", { name: "Workspace tools" });
-  await tools.getByRole("link", { name: "SponsorWatch Transactions" }).click();
+  await tools.getByRole("link", { name: "Activity SponsorWatch" }).click();
   await page.getByText("Rejected before submission", { exact: true }).click();
+  await expect(page.getByText(decision.error.details.requestId, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy request ID" })).toBeVisible();
   await expect(page.getByText("No receipt", { exact: true })).toBeVisible();
   await expect(page.getByText("No transaction fee", { exact: true }).last()).toBeVisible();
-  await tools.getByRole("link", { name: "SponsorHub Projects & access" }).click();
+  await tools.getByRole("link", { name: "Projects SponsorHub" }).click();
   await page.getByRole("button", { name: "Revoke key" }).click();
   await page.getByRole("button", { name: "Confirm revoke" }).click();
   await expect(page.getByText("API key revoked.")).toBeVisible();
@@ -276,7 +410,7 @@ test("keeps the blue hero and SDK guide usable on a reduced-motion phone", async
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/workspace/kit");
-  await expect(page.getByRole("heading", { name: "SponsorKit" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "SponsorKit", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Open workspace navigation" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
 });
@@ -297,7 +431,7 @@ test("follows the site tour through real tools and retains the project between s
   await expect(tour.getByText("Step 2 of 7", { exact: true })).toBeVisible();
   await tour.getByRole("link", { name: "Back to Project overview" }).click();
   await expect(tour.getByText("Step 1 of 7", { exact: true })).toBeVisible();
-  await expect(page.getByText("Managed by SponsorOS", { exact: true })).toBeVisible();
+  await expect(page.getByText("Pharos Atlantic Testnet", { exact: true })).toBeVisible();
 
   const nextSteps = [
     ["SponsorHub", "hub"],

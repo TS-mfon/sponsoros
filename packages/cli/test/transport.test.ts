@@ -1,7 +1,11 @@
+import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { createLocalSigner } from '@sponsoros/pharos';
 import type { Hex, NativeTransaction } from '@sponsoros/pharos';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -23,6 +27,40 @@ it('uses safe origins and rejects credentialed redirects', async () => {
   await expect(runCommand(['health', '--url', origin], {}, transport)).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
   expect(transport.mock.calls).toHaveLength(1);
   expect(transport.mock.calls[0]?.[1]).toMatchObject({ redirect: 'error' });
+});
+
+it('prints only typed recovery details from a failed preparation', async () => {
+  const requestId = randomUUID();
+  const idempotencyKey = randomUUID();
+  const server = createServer((_request, response) => {
+    response.writeHead(409, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: {
+      code: 'NO_ACTIVE_POLICY', message: 'Activate a sponsorship policy to continue.',
+      details: { requestId, idempotencyKey: 'upstream-value', diagnostic: 'internal information' },
+    } }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (typeof address !== 'object' || !address) throw new Error('Expected a loopback listener.');
+    const transactionPath = join(directory, 'denied.json');
+    await writeFile(transactionPath, JSON.stringify({ sender: target, to: target, data: '0x42cbb15c' }));
+    const args = ['--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'sponsor', 'prepare',
+      '--transaction', transactionPath, '--idempotency-key', idempotencyKey];
+    const env = {
+      SPONSOROS_BASE_URL: 'http://127.0.0.1:' + address.port,
+      SPONSOROS_PROJECT_ID: randomUUID(), SPONSOROS_API_KEY: 'fixture-key',
+    };
+    const result = await promisify(execFile)(process.execPath, args, { env, timeout: 5_000 })
+      .catch((error: Error & { code: number; stderr: string }) => error);
+    expect(result).toMatchObject({ code: 1, stdout: '' });
+    expect(JSON.parse(result.stderr)).toEqual({ error: {
+      code: 'NO_ACTIVE_POLICY', message: 'Activate a sponsorship policy to continue.', status: 409,
+      details: { requestId, idempotencyKey },
+    } });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 it('attaches an external native signature and checks status and wait commands', async () => {

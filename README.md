@@ -8,10 +8,10 @@ SponsorOS is a Track 2 developer toolkit for native gas sponsorship on Pharos At
 
 Anyone can create an account. The dashboard, projects, keys and activity are private to the account. Open **Site tour** for a guided walkthrough or use the **About** control on each workspace page for help. The following checks use a real project and a saved policy through the hosted API.
 
-1. Create an account and open **SponsorHub**. Create a project and issue a project API key. Copy its project UUID and API key for the SDK. [Create an account](https://sponsoros-lime.vercel.app/workspace/signup)
+1. Create an account and follow the project overview to **Create a project**. Open **SDK quickstart** with your project selected to create a key and run your first project read. [Create an account](https://sponsoros-lime.vercel.app/workspace/signup)
 2. In **SponsorFlow**, enable sponsorship in the draft. Allowlist an Atlantic wallet you control and add the following target and selector. Select **Save draft** to test the rules before publishing.
 3. In **SponsorSim**, select the saved version, enter the same wallet and call, and run the preview. The matching call yields `ELIGIBLE`. Keep the target and change the calldata to `0x12345678` to see `UNSUPPORTED_FUNCTION`.
-4. With live sponsorship available, select **Activate saved version** to publish the draft. To validate, save and submit an edit in one step, select **Save and activate**. SponsorFlow shows a transaction hash if Atlantic is still confirming it and marks the policy **Active** after confirmation.
+4. With policy publication available and a confirmed QuotaGuard allocation for your project, select **Activate saved version** to publish the draft. To validate, save and submit an edit in one step, select **Save and activate**. SponsorFlow shows its transaction hash during confirmation and marks the policy **Active** after verifying publication.
 5. Open **QuotaGuard** and **SponsorWatch** for the project. QuotaGuard reads available limits and usage. SponsorWatch reports actual request activity and the fee evidence available for each receipt.
 
 | Draft preview input | Value |
@@ -25,7 +25,7 @@ Anyone can create an account. The dashboard, projects, keys and activity are pri
 
 The example function returned the current block number through a read-only Atlantic RPC call. The saved-policy preview runs the actual rules without a sender signature or on-chain reservation. Live eligibility requires a confirmed policy, a funded payer with project allowance, and an activated sender. [Atlantic setup](DEPLOYMENT.md#atlantic-setup) · [SDK walkthrough and sample limits](SDK_DOCUMENTATION.md)
 
-To verify admission reporting while your project's `activeVersion` is `null`, use the CLI's `sponsor prepare` command with this call and a new idempotency key. The CLI displays `409 NO_ACTIVE_POLICY`. Read the recorded UUID from `error.details.requestId` in the HTTP API or `details.requestId` on the SDK error. In SponsorWatch, filter the same project by **Rejected** to inspect its reason and receipt status. Repeating the original intent and key returns the same recorded denial. [Prepare command](packages/cli/README.md) · [Native request API](API_REFERENCE.md#native-requests)
+To verify admission reporting while your project's `activeVersion` is `null`, use the CLI's `sponsor prepare` command with this call and a new idempotency key. The CLI reports `409 NO_ACTIVE_POLICY` and the recorded UUID in `error.details.requestId`. Retrieve that UUID with `sponsor status` or filter the project by **Rejected** in SponsorWatch. The SDK error exposes the same UUID as `details.requestId`. Repeating the original intent and key returns the same recorded denial. [Prepare command](packages/cli/README.md) · [Native request API](API_REFERENCE.md#native-requests)
 
 ## Integrate SponsorKit
 
@@ -38,22 +38,16 @@ npm install https://sponsoros-lime.vercel.app/downloads/sponsoros-pharos.tgz
 ```js
 import { SponsorOS } from "@sponsoros/pharos";
 
-const sponsor = new SponsorOS({
-  network: "pharos-atlantic",
-  baseUrl: "https://sponsoros-lime.vercel.app",
+const client = new SponsorOS({
   projectId: process.env.SPONSOROS_PROJECT_ID,
   apiKey: process.env.SPONSOROS_API_KEY,
 });
 
-const [readiness, project, policies] = await Promise.all([
-  sponsor.getReadiness(),
-  sponsor.getProject(),
-  sponsor.listPolicies(),
-]);
-console.log({ live: readiness.live, activeVersion: project.activeVersion, versions: policies.length });
+const project = await client.project.get();
+console.log(project.name, project.activeVersion);
 ```
 
-With a provisioned project, `sponsor()` verifies the prepared `0x53` envelope and submits the sender signature. Use a stable idempotency key for each intent. Store the returned request UUID to retrieve confirmation and settlement separately. The SDK guide covers draft preview, live eligibility, quota, signing, retry recovery and status reads. [SDK guide](SDK_DOCUMENTATION.md) · [HTTP API](API_REFERENCE.md)
+Use `client.policies.preview()` to test a saved rule set and `client.sponsorship.check()` for live eligibility. With a provisioned project, `client.sponsorship.send()` verifies the prepared `0x53` envelope and submits the sender signature. Use a stable idempotency key for each intent. Store the returned request UUID for `client.requests.get()` or `client.requests.wait()`. [SDK guide](SDK_DOCUMENTATION.md) · [HTTP API](API_REFERENCE.md)
 
 Use the CLI for project and transaction workflows. Use the scoped MCP endpoint and installable skill to let agents read project state, policy decisions and stored evidence. [CLI](packages/cli/README.md) · [MCP](MCP.md) · [Agent skill](skills/sponsoros/SKILL.md)
 
@@ -74,12 +68,13 @@ The service uses MongoDB for ownership, workflow state and idempotency. QuotaGua
 
 | Evidence | Verified behavior |
 | --- | --- |
-| Hosted service | Public signup, isolated dashboards, scoped keys, SDK and MCP integration, draft verdicts and a queued version 1 publication. [Production output](evidence/tests/workflow-production.txt) |
+| Hosted service | Public signup, isolated dashboards, scoped keys, SDK and MCP integration and real draft verdicts. [Production output](evidence/tests/workflow-production.txt) |
 | Local tests | Real API routes backed by isolated MongoDB, sender signature validation and simultaneous reservation requests. Foundry covers wallet, project and global limits plus `willPay` identity and call boundaries. [Test report](TEST_REPORT.md) |
 | Atlantic codec compatibility | The codec reproduces the published proposal vector and two historical campaign transaction hashes and senders. [Technical research](TECHNICAL_RESEARCH.md#native-signing-and-receipt-evidence) |
+| Deployed contracts, allocation and policy | QuotaGuard and PositiveCounter have confirmed Atlantic deployments. The verification project has a four-request lifetime allocation and confirmed policy v3. The issuer has received PHRS. [Deployment receipts](evidence/atlantic-deployment.json) · [Allocation receipt](evidence/atlantic-project-allocation.json) · [Policy receipt](evidence/atlantic-policy-v3.json) |
 | SponsorOS Atlantic submission | A confirmed sponsored application revert, a self-paid direct `willPay` control, and the successful Account B control with initial snapshots and payer evidence are pending live provisioning. [Submission evidence](SUBMISSION_PROOF.md) |
 
-The hosted deployment uses Pharos’s public Atlantic RPC. QuotaGuard and PositiveCounter have confirmed deployment receipts. Live sponsorship still requires the organizer-verified activation, Registry and settlement details and confirmed sponsor funding. The challenge’s boundary verification uses a dedicated RPC. [Deployment receipts](evidence/atlantic-deployment.json) · [Live readiness](https://sponsoros-lime.vercel.app/api/v1/readiness) · [Deployment](DEPLOYMENT.md)
+The hosted deployment uses Pharos’s public Atlantic RPC. Readiness reports policy publication separately from native execution. Project allocation lets the owner publish a policy. Native sponsorship requires the organizer-verified sender activation, Registry and settlement details and a funded sponsor vault. The challenge’s boundary verification uses a dedicated RPC. [Hosted readiness](https://sponsoros-lime.vercel.app/api/v1/readiness) · [Deployment](DEPLOYMENT.md)
 
 ### Reproduce the tests
 

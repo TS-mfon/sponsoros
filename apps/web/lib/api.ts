@@ -19,6 +19,7 @@ export interface Project {
 export interface Readiness {
   network: "pharos-atlantic";
   chainId: number;
+  policyPublication: boolean;
   live: boolean;
   blockers: string[];
 }

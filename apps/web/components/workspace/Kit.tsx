@@ -4,139 +4,169 @@ import { ArrowRight, BookOpen, Braces, Download, FlaskConical, KeyRound, Plug, R
 import Link from "next/link";
 import { useState } from "react";
 import { CopyButton } from "@/components/CopyButton";
-import { Badge, External, PageHeader } from "@/components/ui";
-import type { Project } from "@/lib/api";
+import { Loading, Notice, PageHeader } from "@/components/ui";
+import { type Project, type Readiness } from "@/lib/api";
 import { atlanticExample } from "@/lib/atlantic-example";
-import { docs } from "@/lib/docs";
+import { useResource } from "@/lib/use-resource";
 import { viewHref } from "@/lib/views";
+import { ProjectKeyForm } from "./ProjectKeyForm";
 
-const origin = "https://sponsoros-lime.vercel.app";
 const downloadPath = "/downloads/sponsoros-pharos.tgz";
-const install = "npm install " + origin + downloadPath;
-
-const connect = [
+const install = "npm install https://sponsoros-lime.vercel.app" + downloadPath;
+const initialize = [
   'import { SponsorOS } from "@sponsoros/pharos";',
   "",
-  "const sponsor = new SponsorOS({",
-  "  baseUrl: process.env.SPONSOROS_BASE_URL,",
+  "const client = new SponsorOS({",
   "  projectId: process.env.SPONSOROS_PROJECT_ID,",
   "  apiKey: process.env.SPONSOROS_API_KEY,",
-  '  network: "pharos-atlantic",',
   "});",
 ].join("\n");
-
-const verify = [
-  connect,
-  "",
-  "const [readiness, project, versions] = await Promise.all([",
-  "  sponsor.getReadiness(), sponsor.getProject(), sponsor.listPolicies(),",
-  "]);",
-  "const input = {",
-  "  account: { address: process.env.SPONSOROS_WALLET },",
-  "  transaction: {",
-  '    to: "' + atlanticExample.address + '",',
-  '    data: "' + atlanticExample.selector + '",',
-  '    value: "0",',
-  "  },",
+const call = [
+  "const transaction = {",
+  '  to: "' + atlanticExample.address + '",',
+  '  data: "' + atlanticExample.selector + '",',
   "};",
-  "const version = project.pendingPolicyVersion ?? versions[0]?.version;",
-  "if (version) console.log(await sponsor.previewPolicy(version, input));",
-  "console.log({ live: readiness.live, activeVersion: project.activeVersion });",
-  "console.log(await sponsor.getQuota(input.account.address));",
-  "console.log(await sponsor.checkEligibility(input));",
 ].join("\n");
 
-const send = [
-  connect.replace("SponsorOS }", "SponsorOS, createLocalSigner }"),
-  "",
-  "const account = createLocalSigner(process.env.ATLANTIC_SENDER_PRIVATE_KEY);",
-  "const input = {",
-  "  account,",
-  "  transaction: {",
-  '    to: "' + atlanticExample.address + '",',
-  '    data: "' + atlanticExample.selector + '",',
-  '    value: "0",',
-  "  },",
-  "  idempotencyKey: process.env.SPONSOROS_IDEMPOTENCY_KEY,",
-  "};",
-  'if (!input.idempotencyKey) throw new Error("Set a stable request ID for this action.");',
-  "const decision = await sponsor.checkEligibility(input);",
-  "if (!decision.eligible) throw new Error(decision.code + \" \" + decision.message);",
-  "const submitted = await sponsor.sponsor(input);",
-  "const confirmed = await sponsor.waitForConfirmation(submitted.id);",
-  "console.log(confirmed.status, confirmed.explorerUrl, confirmed.feeWei);",
-].join("\n");
+const examples = {
+  connect: [initialize, "", "const project = await client.project.get();", "console.log(project.name, project.activeVersion);"].join("\n"),
+  preview: [
+    initialize, "", call, "",
+    "const [saved] = await client.policies.list();",
+    'if (!saved) throw new Error("Save a policy in SponsorFlow first.");',
+    "const preview = await client.policies.preview(saved.version, {",
+    "  sender: process.env.SPONSOROS_WALLET,",
+    "  transaction,",
+    "});",
+    "console.log(preview.eligibility);",
+  ].join("\n"),
+  send: [
+    initialize.replace("SponsorOS }", "SponsorOS, createLocalSigner }"),
+    "", call, "",
+    "const readiness = await client.getReadiness();",
+    'if (!readiness.live) throw new Error(readiness.blockers.join(" ") || "Live sending is unavailable.");',
+    "const account = createLocalSigner(process.env.ATLANTIC_SENDER_PRIVATE_KEY);",
+    "const idempotencyKey = process.env.SPONSOROS_IDEMPOTENCY_KEY;",
+    'if (!idempotencyKey) throw new Error("Set the stable ID for this action.");',
+    "const decision = await client.sponsorship.check({ sender: account.address, transaction });",
+    'if (!decision.eligible) throw new Error(decision.code + " " + decision.message);',
+    "const request = await client.sponsorship.send({ account, transaction, idempotencyKey });",
+    "console.log({ requestId: request.id, status: request.status });",
+    "const result = await client.requests.wait(request.id);",
+    "console.log(result.status, result.explorerUrl, result.feeWei);",
+    'if (result.status !== "confirmed") process.exitCode = 2;',
+  ].join("\n"),
+};
 
-const methods = [
-  ["getReadiness()", "Read the hosted Atlantic configuration status."],
-  ["getProject()", "Confirm which account project the key can access and which version is active."],
-  ["listPolicies()", "Read saved versions and the publication hash for each confirmed version."],
-  ["previewPolicy(version, input)", "Evaluate the selected version’s rules using a public sender address."],
-  ["checkEligibility(input)", "Check the published policy, wallet activation and current sponsor allowance."],
-  ["getQuota(wallet?)", "Read confirmed on-chain usage and limits when a published policy has a connected sponsor."],
-  ["sponsor(input)", "Reserve the exact call, verify the native signing digest and submit the signature."],
-  ["getTransaction(id)", "Read the recorded request, receipt and available fee settlement."],
-  ["waitForConfirmation(id)", "Poll until the request reaches a terminal state or the deadline."],
-] as const;
+const descriptions = {
+  connect: "Read the project name and active policy version. You can verify access as soon as you have a project key.",
+  preview: "Evaluate the latest saved policy with a public wallet address. This example uses Multicall3 getBlockNumber().",
+  send: "Check live eligibility, sign the native transaction and look up its result. Keep the same idempotency key when you retry the same action.",
+};
 
-export function Kit({ project }: { project?: Project }) {
-  const [mode, setMode] = useState<"verify" | "send">("verify");
-  const example = mode === "verify" ? verify : send;
+function ProjectConnection({ project, signedIn }: { project?: Project; signedIn: boolean }) {
+  return (
+    <section className="panel stack" aria-labelledby="kit-connect">
+      <div className="kit-step-heading">
+        <span className="kit-step-number" aria-hidden="true">1</span>
+        <div><h2 id="kit-connect">Connect your project</h2><p className="muted">Create a server key for the app you want to sponsor.</p></div>
+      </div>
+      {project ? (
+        <>
+          <div className="kit-project">
+            <strong className="breakable">{project.name}</strong>
+            <code className="breakable">{project.id}</code>
+          </div>
+          {project.archived ? <Notice>Restore this project in project settings to create a new key.</Notice> : (
+            <ProjectKeyForm key={project.id} projectId={project.id} defaultName="Server integration" />
+          )}
+          <Link className="text-link" href={viewHref("hub", project.id) + "#api-keys"}><KeyRound size={15} aria-hidden="true" /> Manage API keys</Link>
+        </>
+      ) : (
+        <Link className="button button-primary" href={signedIn ? viewHref("hub") : "/workspace/signup"}>
+          {signedIn ? "Create a project" : "Create a workspace account"} <ArrowRight size={16} aria-hidden="true" />
+        </Link>
+      )}
+    </section>
+  );
+}
+
+function InstallSdk() {
+  return (
+    <section className="panel stack" aria-labelledby="kit-install">
+      <div className="kit-step-heading">
+        <span className="kit-step-number" aria-hidden="true">2</span>
+        <div><h2 id="kit-install">Install SponsorKit</h2><p className="muted">Run this command in a Node.js 22+ app.</p></div>
+      </div>
+      <pre className="code-block"><code>{install}</code></pre>
+      <div className="button-row">
+        <CopyButton value={install} label="Copy install command" />
+        <a href={downloadPath} className="button button-small button-soft" download><Download size={15} aria-hidden="true" /> Download SDK</a>
+      </div>
+    </section>
+  );
+}
+
+type ExampleMode = keyof typeof examples;
+
+function RunExample({ project }: { project?: Project }) {
+  const [mode, setMode] = useState<ExampleMode>("connect");
+  const readiness = useResource<Readiness>(mode === "send" ? "/readiness" : null);
+  const example = examples[mode];
   const environment = [
-    "SPONSOROS_BASE_URL=" + origin,
-    "SPONSOROS_PROJECT_ID=" + (project?.id ?? ""),
+    "SPONSOROS_PROJECT_ID=" + (project?.id ?? "YOUR_PROJECT_ID"),
     "SPONSOROS_API_KEY=",
-    ...(mode === "verify" ? ["SPONSOROS_WALLET="] : ["ATLANTIC_SENDER_PRIVATE_KEY=", "SPONSOROS_IDEMPOTENCY_KEY="]),
+    ...(mode === "preview" ? ["SPONSOROS_WALLET="] : []),
+    ...(mode === "send" ? ["ATLANTIC_SENDER_PRIVATE_KEY=", "SPONSOROS_IDEMPOTENCY_KEY="] : []),
   ].join("\n");
-  return <div className="page-stack">
-    <PageHeader title="SponsorKit" description="Install the SDK, connect your project and verify sponsorship from your Node application.">
-      <a className="button button-soft" href="/guides/sdk.html"><BookOpen size={16} aria-hidden="true" /> Full integration guide</a>
-      <Badge>Atlantic · 688689</Badge>
-    </PageHeader>
-    <section className="workflow-banner" aria-labelledby="kit-install">
-      <span className="icon-tile"><Download size={20} aria-hidden="true" /></span>
-      <div className="workflow-copy">
-        <h2 id="kit-install">Install the SDK</h2>
-        <p>Run the command in a Node.js 22+ application.</p>
-        <pre className="code-block"><code>{install}</code></pre>
-        <div className="button-row"><a href={downloadPath} className="button button-primary" download><Download size={16} aria-hidden="true" /> Download SDK</a><CopyButton value={install} label="Copy install command" /></div>
+  return (
+    <section className="panel stack kit-run" aria-labelledby="kit-run">
+      <div className="kit-step-heading">
+        <span className="kit-step-number" aria-hidden="true">3</span>
+        <div><h2 id="kit-run">Make your first SDK request</h2><p className="muted">Save the environment variables on your server and run one example.</p></div>
       </div>
-    </section>
-    <section className="panel stack">
-      <div className="section-heading">
-        <div className="workflow-title"><span className="icon-tile"><KeyRound size={17} aria-hidden="true" /></span><div><h2>Connect your project</h2><p className="muted">Save this configuration in your app’s private environment.</p></div></div>
-        <CopyButton value={environment} label="Copy environment template" />
-      </div>
-      <pre className="code-block"><code>{environment}</code></pre>
-      <Link href={project ? viewHref("hub", project.id) + "#api-keys" : "/workspace/signup"} className="button button-soft">{project ? "Manage API keys" : "Create a workspace account"} <ArrowRight size={15} aria-hidden="true" /></Link>
-    </section>
-    <section className="panel stack">
-      <div className="section-heading">
-        <div className="workflow-title"><span className="icon-tile"><Terminal size={18} aria-hidden="true" /></span><div><h2>Run the example</h2><p className="muted">Save the code as <code>example.mjs</code> and run <code>node --env-file=.env example.mjs</code>.</p></div></div>
-        <CopyButton value={example} label="Copy integration example" />
-      </div>
-      <div className="segmented" aria-label="Example mode">
-        <button type="button" aria-pressed={mode === "verify"} onClick={() => setMode("verify")}><FlaskConical size={15} aria-hidden="true" /> Verify setup</button>
+      <div className="segmented kit-examples" role="group" aria-label="SDK examples">
+        <button type="button" aria-pressed={mode === "connect"} onClick={() => setMode("connect")}><Terminal size={15} aria-hidden="true" /> Read project</button>
+        <button type="button" aria-pressed={mode === "preview"} onClick={() => setMode("preview")}><FlaskConical size={15} aria-hidden="true" /> Check a policy</button>
         <button type="button" aria-pressed={mode === "send"} onClick={() => setMode("send")}><Rocket size={15} aria-hidden="true" /> Send on Atlantic</button>
       </div>
-      <p className="muted">{mode === "verify" ? "Use a public wallet address to preview a saved version and check whether live sponsorship is ready." : "Use a native digest signer for an activated wallet. Save the idempotency key with your action and reuse it for retries."}</p>
-      <pre className="code-block"><code>{example}</code></pre>
-    </section>
-    <section className="panel stack">
-      <div className="workflow-title"><span className="icon-tile"><Braces size={18} aria-hidden="true" /></span><h2>SDK methods</h2></div>
-      <dl className="sdk-methods">
-        {methods.map(([method, description]) => <div key={method}><dt><code>{method}</code></dt><dd>{description}</dd></div>)}
-      </dl>
-      <div className="button-row">
-        <a className="button button-soft" href="/guides/protocol.html"><BookOpen size={16} aria-hidden="true" /> Pharos sponsorship guide</a>
-        <External href={docs.protocol}>Pharos native transaction format</External>
+      <p className="muted">{descriptions[mode]}</p>
+      {mode === "preview" && project ? <Link className="text-link" href={viewHref("sim", project.id)}>Open request tester <ArrowRight size={15} aria-hidden="true" /></Link> : null}
+      {mode === "send" && readiness.loading ? <Loading>Checking Atlantic readiness</Loading> : null}
+      {mode === "send" && readiness.error ? <Notice tone="negative">{readiness.error}</Notice> : null}
+      {mode === "send" && readiness.data && !readiness.data.live ? <Notice>Live sending is awaiting Atlantic setup. You can read your project and check saved policies now.</Notice> : null}
+      <div className="kit-code">
+        <div className="kit-code-bar"><strong>.env</strong><CopyButton key={environment} value={environment} label="Copy environment template" /></div>
+        <pre className="code-block"><code>{environment}</code></pre>
       </div>
+      <div className="kit-code">
+        <div className="kit-code-bar"><strong>sponsoros.mjs</strong><CopyButton key={mode} value={example} label="Copy integration example" /></div>
+        <pre className="code-block"><code>{example}</code></pre>
+      </div>
+      <p className="muted">Run <code className="breakable">node --env-file=.env sponsoros.mjs</code>.</p>
     </section>
+  );
+}
+
+export function Kit({ project, signedIn = false }: { project?: Project; signedIn?: boolean }) {
+  return <div className="page-stack">
+    <PageHeader title="SponsorKit" description="Install the SDK and make your first request to your SponsorOS project.">
+      <a className="button button-soft" href="/guides/sdk.html"><BookOpen size={16} aria-hidden="true" /> Full integration guide</a>
+    </PageHeader>
+    <div className="kit-quickstart">
+      <div className="stack">
+        <ProjectConnection project={project} signedIn={signedIn} />
+        <InstallSdk />
+      </div>
+      <RunExample project={project} />
+    </div>
     <section className="panel stack">
-      <div className="workflow-title"><span className="icon-tile"><Plug size={18} aria-hidden="true" /></span><div><h2>API and agent integrations</h2><p className="muted">Connect a client to your project or look up the exact response and error fields.</p></div></div>
+      <div className="workflow-title"><span className="icon-tile"><Braces size={18} aria-hidden="true" /></span><h2>SDK and API reference</h2></div>
       <div className="button-row">
-        <a className="button button-soft" href="/guides/api.html"><Braces size={16} aria-hidden="true" /> HTTP API reference</a>
-        <a className="button button-soft" href="/guides/mcp.html"><Plug size={16} aria-hidden="true" /> MCP setup</a>
+        <a className="button button-soft" href="/guides/sdk.html#sdk-reference">SDK methods and errors</a>
+        <a className="button" href="/guides/protocol.html">Pharos sponsorship protocol</a>
+        <a className="button" href="/guides/api.html">HTTP API reference</a>
+        <a className="button" href="/guides/mcp.html"><Plug size={16} aria-hidden="true" /> MCP setup</a>
         <a className="button" href="/guides/sponsoros-skill.tgz" download><Download size={16} aria-hidden="true" /> Download agent skill</a>
       </div>
     </section>

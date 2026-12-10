@@ -76,8 +76,9 @@ export interface PolicyPublicationInput extends ProjectPolicy {
 
 export interface ChainAdapter {
   readonly enabled: boolean;
+  readonly policyPublication: boolean;
   readonly blockers?: string[];
-  checkFunding(projectId: string): Promise<{ projectPaused: boolean }>;
+  checkAllocation(projectId: string): Promise<{ projectPaused: boolean }>;
   publish(input: PolicyPublicationInput): Promise<{ hash: Hex }>;
   setPaused(input: { projectId: string; paused: boolean; confirmationTimeoutMs?: number }): Promise<{ hash: Hex }>;
   preflight(input: ProjectPolicy & { transaction: Transaction }): Promise<PreflightResult>;
